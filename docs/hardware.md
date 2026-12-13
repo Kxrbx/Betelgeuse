@@ -17,3 +17,28 @@ Minimums for the validated profiles: 12 GiB VRAM, 16 GB system RAM, NVIDIA drive
 
 See [models](models.md) for per-model configurations and [installation](installation.md)
 for platform notes.
+
+## RTX 40 series (SM89), e.g. RTX 4080 16 GB
+
+The prebuilt SM86 archive runs on SM89, but a native build lets nvcc target Ada directly.
+Use the [build recipe](betelgeuse.md#configure-and-build) with the architecture set to 89:
+
+```sh
+cmake -S . -B build-sm89 \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CUDA_GRAPHS=ON \
+  -DGGML_CUDA_ARCHITECTURES=89 -DCMAKE_CUDA_ARCHITECTURES=89 \
+  -DGGML_NATIVE=ON -DGGML_CCACHE=ON \
+  -DLLAMA_BUILD_INKLING2_ENGINE=ON -DLLAMA_BUILD_SERVER=ON \
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+  -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF \
+  -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+cmake --build build-sm89 --target bel-server bel-cli llama-ink2 -j
+```
+
+Then point the launcher at it with `BETELGEUSE_BIN=$PWD/build-sm89/bin`.
+
+On 16 GiB cards the launcher gives the Qwen4 expert cache the free VRAM (about 6656 MiB on a
+16 GB card with UD-IQ4_XS, against 4096 MiB max on 12 GB cards). These sizes are not yet
+measured on SM89; if a run hits OOM, pass a smaller `--moe-cache-mib` after the model args.
+With 32 GB RAM there is headroom for host-backed KV (~3 GiB at 512K, ~6 GiB at 1M) on top of the pinned host experts.

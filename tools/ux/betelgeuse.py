@@ -587,8 +587,10 @@ def auto_config(hw: dict, model_path: Path) -> dict:
         weights_est = 6100
     else:
         weights_est = 7000
+    # 4096 MiB is the largest measured cache (12 GiB cards). 16 GiB+ cards get the free VRAM, up to the 25 CPU layers of experts.
+    cap = 4096 if vram < 16000 else 10240
     if vram:
-        cache = max(0, min(4096, ((vram - weights_est - 1536) // 256) * 256))
+        cache = max(0, min(cap, ((vram - weights_est - 1536) // 256) * 256))
     else:
         cache = 2800
     return {"vram_mib": vram, "weights_est_mib": weights_est, "expert_cache_mib": cache, "context": 4096}
@@ -849,7 +851,8 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     gpu = hw["gpu"]
     report("GPU", bool(gpu), gpu.get("name", "no NVIDIA GPU detected"), "Native Inkling execution requires NVIDIA CUDA")
     if gpu:
-        report("compute capability", gpu["compute_cap"] == "8.6", gpu["compute_cap"], "Prebuilt binaries are SM86; build from source for other GPUs")
+        sm = gpu["compute_cap"].replace(".", "")
+        report("compute capability", gpu["compute_cap"] == "8.6", gpu["compute_cap"], f"Prebuilt binaries are SM86; build from source with -DGGML_CUDA_ARCHITECTURES={sm} -DCMAKE_CUDA_ARCHITECTURES={sm} (docs/hardware.md)")
         report("driver", gpu["driver"] >= "580", gpu["driver"], "CUDA 13.3 needs driver 580 or newer")
         report("VRAM", gpu["vram_mib"] >= 10000, f"{gpu['vram_mib']} MiB", "At least 12 GB is validated")
     report("system RAM", hw["ram_gib"] >= 12, f"{hw['ram_gib']:.1f} GiB", "16 GB is validated")
