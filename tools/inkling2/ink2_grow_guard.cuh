@@ -1,7 +1,8 @@
 // --kv-grow with the expert offload: the K/V and the prompt buffers take their memory from the expert pools.  These checks answer beforehand whether a growth fits: pf_fit reads a prompt in smaller
 // chunks while one does not, and the serve loop ends a request the card cannot hold with an error (a prompt) or "length" (an answer) instead of
 // the process stopping.  Nothing here runs without --kv-grow.
-// CBA: --spec with --kv-grow (resident only in setup) still grows through kv_fit unchecked; its verify reads the prompt path
+// CBA: the serve loop's batch verify asks kv_room first; the standalone --spec run (resident only in setup) still grows through kv_fit
+// unchecked; its verify reads the prompt path
 
 bool g_pf_full = false;    // pf_fit: even a 256-token chunk would leave a pool under its minimum
 bool g_ctx_full = false;   // context_full ended the request (the serve loop goes on to the next one)

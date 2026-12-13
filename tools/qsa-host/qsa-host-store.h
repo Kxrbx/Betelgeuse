@@ -266,6 +266,8 @@ public:
     // layer's complete NVFP4 history ([K plane cells][V plane cells]).
     // Allocation is lazy and failure is reported, never fatal.
     bool ensure_layer_buffers();
+    // Frees the non-resident layer buffers; ensure_layer_buffers() re-allocates.
+    void release_layer_buffers();
     // GPU-resident prefill handoff: copy rows appended on the GPU since the
     // last host write back to the host store (exact bytes), then invalidate
     // the resident copies. Also runs automatically before any host-side

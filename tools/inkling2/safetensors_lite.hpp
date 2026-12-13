@@ -63,13 +63,14 @@ struct Parser {
         if (j < s.size() && s[j] == '-') ++j;
         while (j < s.size() && s[j] >= '0' && s[j] <= '9') ++j;
         if (j == i) return fail("number expected");
-        v = std::stoll(s.substr(i, j - i));
+        try { v = std::stoll(s.substr(i, j - i)); } catch (...) { return fail("bad number"); }   // "-" or out of range
         i = j;
         return true;
     }
-    bool skip_value() {               // any JSON value (for __metadata__ and unknown fields)
+    bool skip_value(int depth = 0) {  // any JSON value (for __metadata__ and unknown fields)
         ws();
         if (i >= s.size()) return fail("value expected");
+        if (depth > 64) return fail("nesting too deep");
         char c = s[i];
         if (c == '"') { std::string t; return str(t); }
         if (c == '{' || c == '[') {
@@ -78,7 +79,7 @@ struct Parser {
             if (eat(close)) return true;
             do {
                 if (c == '{') { std::string k; if (!str(k) || !eat(':')) return fail("object"); }
-                if (!skip_value()) return false;
+                if (!skip_value(depth + 1)) return false;
             } while (eat(','));
             return eat(close) || fail("unterminated container");
         }

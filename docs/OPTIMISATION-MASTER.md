@@ -601,8 +601,10 @@ All generated outputs remain coherent; `task-lru_ttl.ids` matches CPU reference 
 - **Coherent 16K prefill / decode**: `530.0 pp/s` prefill, `40.3 tok/s` decode (`--kv-grow 1 --ctx 32768`).
 - **Physical ceiling note**: With GPU compute kernels now running at `93-101%` of RTX 3060 `360.0 GB/s`
   peak DRAM (`19.03 ms` compute union) and `23.0 GB/s` single-channel DDR4 PCIe H2D (`~5.2 ms` exposed),
-  reaching `45-50 tok/s` under natural routing on this hardware requires either dual-channel system RAM
-  (~`2x` PCIe H2D bandwidth) or a major reduction in outer-layer miss bytes beyond standard decayed-LFU.
+  reaching `45-50 tok/s` under natural routing on this hardware requires a major reduction in
+  outer-layer miss bytes beyond standard decayed-LFU. Dual-channel RAM does not double H2D: PCIe 4.0
+  x16 caps at ~`26 GB/s` (`23.45 GB/s` measured on single-channel DDR4), so uploads gain only ~`10-15%`;
+  the main DDR5/dual-channel gain is CPU-side expert compute.
 
 ## Phase 4: Cache Balance, Priority Overlap, and 32K-262K Scaling (after `5218f01ae`)
 

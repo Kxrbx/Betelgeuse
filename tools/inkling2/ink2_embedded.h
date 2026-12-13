@@ -27,6 +27,7 @@ private:
 bool embedded_active();
 bool embedded_read_line(std::string & line);
 void embedded_write_line(const std::string & line);
+void embedded_close_input();   // the engine is ending: embedded_read_line returns false from now on
 int engine_main(int argc, char ** argv);
 
 }

@@ -7,12 +7,24 @@ param(
     [string]$Mode = "Source",
     [switch]$Build,
     [switch]$Check,
-    [string]$InstallDir
+    [string]$InstallDir,
+    [string]$Version
 )
 
 $ErrorActionPreference = "Stop"
-$version = "v0.8.0"
 $repo = "Betelgeuse-AI/Betelgeuse"
+# Version: -Version, else the TAG of a launcher next to this script, else the latest release
+if (-not $Version -and $PSScriptRoot) {
+    $launcher = Join-Path $PSScriptRoot "..\tools\ux\betelgeuse.py"
+    if (Test-Path $launcher) {
+        $match = Select-String -Path $launcher -Pattern '^TAG = "(v[^"]+)"' | Select-Object -First 1
+        if ($match) { $Version = $match.Matches[0].Groups[1].Value }
+    }
+}
+if (-not $Version) {
+    try { $Version = (Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest").tag_name }
+    catch { Write-Error "betelgeuse installer: could not query the latest release; pass -Version vX.Y.Z"; exit 1 }
+}
 $dataRoot = if ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $env:LOCALAPPDATA "betelgeuse" }
 if (-not $InstallDir) { $InstallDir = Join-Path $dataRoot $version }
 
@@ -82,14 +94,17 @@ if ($Build) {
     if ($LASTEXITCODE -ne 0) { Die "cmake build failed" }
 }
 
+# MSVC is multi-config: binaries land in build\bin\Release
+$exeDir = Join-Path $srcDir "build\bin\Release"
 $binDir = Join-Path $env:LOCALAPPDATA "Microsoft\WindowsApps"
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 $wrapper = Join-Path $binDir "betelgeuse.cmd"
 @"
 @echo off
 set BETELGEUSE_HOME=$srcDir
+set BETELGEUSE_BIN=$exeDir
 "$python" "$srcDir\tools\ux\betelgeuse.py" %*
 "@ | Set-Content -Path $wrapper
 Say "Installed launcher: $wrapper"
 Say "Next: betelgeuse pull inkling-2-mini"
-Say "This source-built Windows binary is not validated by the v0.8.0 release."
+Say "This source-built Windows binary is not validated by the $version release."

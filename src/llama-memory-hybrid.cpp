@@ -183,12 +183,12 @@ llama_memory_hybrid::llama_memory_hybrid(
     for (uint32_t i = 0; i < layer_ids.size(); ++i) host_layer_map[layer_ids[i]] = i;
     mem_attn->set_host_store(host_store.get());
     const auto stats = host_store->statistics();
-    LLAMA_LOG_INFO("%s: QSA host store mode=%s history=%.2f MiB RAM-history=%.2f MiB metadata=%.2f MiB NVMe-capacity=%.2f MiB pinned=%.2f MiB GPU-hot=%.2f MiB GPU-work=%.2f MiB hot-budget=%s available-before=%.2f/%.2f MiB\n",
+    LLAMA_LOG_INFO("%s: QSA host store mode=%s history=%.2f MiB RAM-history=%.2f MiB metadata=%.2f MiB NVMe-capacity=%.2f MiB pinned=%.2f MiB GPU-hot=%.2f MiB GPU-work=%.2f MiB hot-budget=%zu MiB%s available-before=%.2f/%.2f MiB\n",
             __func__, host_uva ? "uva" : (nvme_path_set ? "dma+nvme" : "dma"), stats.history_bytes/(1024.0*1024.0),
             stats.ram_history_bytes/(1024.0*1024.0), stats.host_metadata_bytes/(1024.0*1024.0),
             stats.nvme_capacity_bytes/(1024.0*1024.0),
             stats.pinned_bytes/(1024.0*1024.0), stats.gpu_hot_bytes/(1024.0*1024.0), stats.gpu_work_bytes/(1024.0*1024.0),
-            hot_budget ? hot_env : "default-96MiB", free_before/(1024.0*1024.0), total_vram/(1024.0*1024.0));
+            effective_hot_budget/mib, hot_budget ? "" : " (default)", free_before/(1024.0*1024.0), total_vram/(1024.0*1024.0));
 #else
     GGML_UNUSED(host_budget);
     GGML_UNUSED(host_uva);
