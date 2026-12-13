@@ -313,7 +313,7 @@ def nvidia_info() -> dict:
     try:
         result = subprocess.run([
             "nvidia-smi",
-            "--query-gpu=name,compute_cap,memory.total,memory.used,driver_version",
+            "--query-gpu=name,compute_cap,memory.total,memory.used,driver_version,uuid",
             "--format=csv,noheader,nounits",
         ], text=True, capture_output=True)
     except OSError:
@@ -333,13 +333,18 @@ def nvidia_info() -> dict:
             used = int(float(parts[3]))
         except ValueError:
             used = 0
-        gpus.append({"name": parts[0], "compute_cap": parts[1], "vram_mib": total, "used_mib": used, "driver": parts[4]})
+        gpus.append({"name": parts[0], "compute_cap": parts[1], "vram_mib": total, "used_mib": used, "driver": parts[4],
+                     "uuid": parts[5] if len(parts) > 5 else ""})
     if not gpus:
         return {}
     # shortcut: assumes CUDA and nvidia-smi enumerate in the same order (CUDA_DEVICE_ORDER=PCI_BUS_ID)
-    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0].strip()   # CUDA device 0 = first entry
     if visible.isdigit() and int(visible) < len(gpus):
         return gpus[int(visible)]
+    if visible:
+        for gpu in gpus:
+            if gpu["uuid"] and gpu["uuid"].startswith(visible):   # GPU-xxxx, possibly abbreviated
+                return gpu
     return max(gpus, key=lambda gpu: gpu["vram_mib"])
 
 
@@ -1200,7 +1205,7 @@ def cmd_update(args: argparse.Namespace) -> None:
                 installer.write_bytes(response.read())
         except (OSError, urllib.error.URLError) as exc:
             fail(f"could not download {url}: {exc}")
-        raise SystemExit(subprocess.run(["sh", str(installer)]).returncode)
+        raise SystemExit(subprocess.run(["sh", str(installer), "--install-dir", str(install_root())]).returncode)
 
 
 SET_HELP = ("engine override (INK2_*/STRATA_*) for this run only, not saved; "

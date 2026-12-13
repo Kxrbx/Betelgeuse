@@ -233,7 +233,7 @@ class HardwareProbeTest(unittest.TestCase):
             self.assertEqual(module.nvidia_info(), {})
 
     def test_nvidia_smi_free_vram_and_gpu_choice(self):
-        out = "RTX 3060, 8.6, 12288, 300, 580.10\nRTX 4080, 8.9, 16376, 1000, 581.02\n"
+        out = "RTX 3060, 8.6, 12288, 300, 580.10, GPU-aaaa-1111\nRTX 4080, 8.9, 16376, 1000, 581.02, GPU-bbbb-2222\n"
         done = subprocess.CompletedProcess([], 0, stdout=out, stderr="")
         with patch.object(module.subprocess, "run", return_value=done), patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CUDA_VISIBLE_DEVICES", None)
@@ -241,8 +241,26 @@ class HardwareProbeTest(unittest.TestCase):
             self.assertEqual((gpu["name"], gpu["vram_mib"], gpu["used_mib"]), ("RTX 4080", 16376, 1000))
             os.environ["CUDA_VISIBLE_DEVICES"] = "0"
             self.assertEqual(module.nvidia_info()["name"], "RTX 3060")
+            os.environ["CUDA_VISIBLE_DEVICES"] = "GPU-aaaa,GPU-bbbb-2222"
+            self.assertEqual(module.nvidia_info()["name"], "RTX 3060")
+            os.environ["CUDA_VISIBLE_DEVICES"] = "1,0"
+            self.assertEqual(module.nvidia_info()["name"], "RTX 4080")
         self.assertTrue(module.driver_ok("1000.1"))
         self.assertFalse(module.driver_ok("575.64"))
+
+    def test_update_keeps_install_dir(self):
+        class Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b"exit 0\n"
+        done = subprocess.CompletedProcess([], 0)
+        with patch.object(module.urllib.request, "urlopen", return_value=Resp()), \
+                patch.object(module, "install_root", return_value=Path("/opt/bel")), \
+                patch.object(module.subprocess, "run", return_value=done) as run, \
+                patch.object(module.os, "name", "posix"):
+            with self.assertRaises(SystemExit):
+                module.cmd_update(module.argparse.Namespace(check=False))
+        self.assertEqual(run.call_args[0][0][-2:], ["--install-dir", "/opt/bel"])
 
     def test_oracle_accepts_avx512_vnni(self):
         hw = {"cpu": {"vnni": False, "avx512_vnni": True, "avx2": False}}
