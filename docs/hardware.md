@@ -40,10 +40,15 @@ Then point the launcher at it with `BETELGEUSE_BIN=$PWD/build-sm89/bin`.
 
 On 16 GiB cards the launcher sizes the Qwen4 expert cache from the free VRAM (`memory.total -
 memory.used` from nvidia-smi, on the `CUDA_VISIBLE_DEVICES` GPU or the largest one): about 6144 MiB
-on an idle 16 GB card with UD-IQ4_XS, against 4096 MiB max on 12 GB cards. Qwen4 defaults on 16 GiB+
-are `-c 32768` with `-ctk q8_0 -ctv q8_0` (512 MiB per 32K is reserved for that KV) and
-`--prefill-ubatch 4096`; 12 GB cards keep `-c 4096` and q4_0 KV. Inkling on 16 GiB+ uses the
+on an idle 16 GB card with UD-IQ4_XS at 32K, about 5632 MiB at the 64K default, against 4096 MiB max
+on 12 GB cards. Qwen4 defaults on 16 GiB+ are `-c 65536` with `-ctk q8_0 -ctv q8_0` (only 10 of 40
+layers hold KV; 512 MiB per 32K is reserved) and `--prefill-ubatch 4096`; 12 GB cards keep `-c 4096`
+and q4_0 KV. `--n-cpu-moe N` (default 25) moves expert layers between the CPU and the GPU; the expert
+cache shrinks or grows by 416 MiB per layer to match. `--no-draft` turns off the DFlash2 draft. Inkling on 16 GiB+ uses the
 server default KV (i8r) below 128K context and k8v4 above. `--context` and extra flags after the
 model args still win. These sizes are not yet measured on SM89; if a run hits OOM, pass a smaller
 `--moe-cache-mib` after the model args.
+To find the best split on your card, run `scripts/qwen4/sweep-16gb.sh` (needs `betelgeuse` on PATH and the
+model pulled). It prints decode tok/s, 16K prefill tok/s and VRAM for `--n-cpu-moe` 23/25/27, 128K
+context, `--moe-cache-cpu-share 0.5`, draft n-max 4 and no draft. Pass variant names to run a subset.
 With 32 GB RAM there is headroom for host-backed KV (~3 GiB at 512K, ~6 GiB at 1M) on top of the pinned host experts.

@@ -647,7 +647,10 @@ def pull_hf_files(repo: str, revision: str, paths: list[str] | None, dest: Path,
     return first
 
 
-def auto_config(hw: dict, model_path: Path, ctx: int = 0) -> dict:
+QWEN4_LAYER_EXPERTS_MIB = 416
+
+
+def auto_config(hw: dict, model_path: Path, ctx: int = 0, n_cpu_moe: int = 0) -> dict:
     """VRAM/RAM-based allocation for GGUF runs (validated on RTX 3060 12 GiB)."""
     gpu = hw.get("gpu") or {}
     vram = int(gpu.get("vram_mib") or 0)
@@ -659,10 +662,16 @@ def auto_config(hw: dict, model_path: Path, ctx: int = 0) -> dict:
         weights_est = 6100
     else:
         weights_est = 7000
-    # 4096 MiB is the largest measured cache (12 GiB cards). 16 GiB+ cards get the free VRAM, up to the 25 CPU layers of experts.
+    # weights_est is measured at 25 CPU expert layers; each layer moved to GPU costs one layer of experts
+    n_cpu_moe = n_cpu_moe or 25
+    if not 1 <= n_cpu_moe <= 39:
+        fail(f"--n-cpu-moe must be 1-39 (Qwen4 has 40 layers), got {n_cpu_moe}")
+    weights_est += (25 - n_cpu_moe) * QWEN4_LAYER_EXPERTS_MIB
+    # 4096 MiB is the largest measured cache (12 GiB cards). 16 GiB+ cards get the free VRAM, up to the CPU layers of experts.
     big = vram >= 16000
-    cap = 10240 if big else 4096
-    context = ctx or (32768 if big else 4096)
+    cap = (n_cpu_moe * QWEN4_LAYER_EXPERTS_MIB) // 256 * 256 if big else 4096
+    # only 10 of 40 layers hold KV, so 64K costs ~1 GiB of expert cache
+    context = ctx or (65536 if big else 4096)
     # 16 GiB+ uses q8_0 KV: ~340 MiB at 32K + ~45 MiB indexer, reserve 512 MiB per 32K
     kv_reserve = context * 512 // 32768 if big else 0
     if vram:
@@ -670,7 +679,7 @@ def auto_config(hw: dict, model_path: Path, ctx: int = 0) -> dict:
     else:
         cache = 2800
     return {"vram_mib": vram, "free_mib": free, "weights_est_mib": weights_est, "expert_cache_mib": cache,
-            "context": context, "kv_type": "q8_0" if big else "q4_0"}
+            "context": context, "kv_type": "q8_0" if big else "q4_0", "n_cpu_moe": n_cpu_moe}
 
 
 def pull_sagittarius() -> Path | None:
@@ -824,7 +833,7 @@ def cmd_info(args: argparse.Namespace) -> None:
         say(f"  Draft:         {draft or 'not installed (Sagittarius-A, Betelgeuse-AI/sagittarius-a)'}")
         say("  Formats:       GGUF (UD-IQ4_XS validated; GSQ-RCO also runs)")
         say("  GPU:           " + hw['gpu'].get('name', 'none detected') + f" (SM {hw['gpu'].get('compute_cap', '?')})")
-        say("  Context:       up to 524288 with BasinKV host-backed KV (validated); GPU-resident KV does not fit 512K on 12 GiB")
+        say("  Context:       up to 524288 with BasinKV host-backed KV (experimental, see docs/betelgeuse-512k.md); GPU-resident KV does not fit 512K on 12 GiB")
         say("  Acceleration:  DFlash2 draft (Sagittarius-A), NVFP4 host KV, phase-aware prefill")
         return
     if args.what != "inkling-2-mini":
@@ -1007,7 +1016,7 @@ def cmd_models(args: argparse.Namespace) -> None:
     say("  <org/repo>        any Hugging Face GGUF repository via betelgeuse pull/run/serve <org/repo>")
 
 
-def gguf_extra_args(model: Path, draft: Path | None) -> list[str]:
+def gguf_extra_args(model: Path, draft: Path | None, server: bool = True) -> list[str]:
     argv: list[str] = []
     shard2_name = model.name.replace("00001-of-00002", "00002-of-00002")
     shard2 = model.with_name(shard2_name)
@@ -1017,13 +1026,16 @@ def gguf_extra_args(model: Path, draft: Path | None) -> list[str]:
         argv += ["--spec-type", "draft-dflash2", "-md", str(draft), "-ngld", "99",
                  "-ctkd", "bf16", "-ctvd", "bf16", "--spec-draft-n-ubatch", "64",
                  "--spec-draft-n-max", "7", "--spec-draft-n-min", "1", "--spec-draft-p-min", "0",
-                 "--spec-draft-adaptive", "--spec-verify", "batched"]
+                 "--spec-verify", "batched"]
+        # bel-cli rejects this server-only flag
+        if server:
+            argv.append("--spec-draft-adaptive")
     return argv
 
 
 def qwen4_args(plan: dict, ctx: int) -> list[str]:
     """Best measured legacy profile (no BasinKV): large expert cache + phase ubatch 4096."""
-    n_cpu_moe = 25
+    n_cpu_moe = plan["n_cpu_moe"]
     # keep the phase threshold reachable within the context
     min_tokens = min(4096, max(256, ctx // 2 // 256 * 256))
     return ["-b", "512", "-ub", "512", "--moe-cache-mib", str(plan["expert_cache_mib"]),
@@ -1035,7 +1047,7 @@ def qwen4_args(plan: dict, ctx: int) -> list[str]:
 
 def gguf_base_args(binary: str, args: argparse.Namespace, hw: dict, model: Path, draft: Path | None,
                    qwen4: bool, default_ctx: int) -> tuple[list[str], int, int, Path | None]:
-    plan = auto_config(hw, model, args.context or 0)
+    plan = auto_config(hw, model, args.context or 0, getattr(args, "n_cpu_moe", 0) or 0)
     ctx = args.context or (plan["context"] if qwen4 else default_ctx)
     threads = choose_threads(hw, args.threads or 0)
     kv = plan["kv_type"] if qwen4 else "q4_0"
@@ -1043,9 +1055,9 @@ def gguf_base_args(binary: str, args: argparse.Namespace, hw: dict, model: Path,
             "-fa", "on", "-ctk", kv, "-ctv", kv]
     if qwen4:
         argv += qwen4_args(plan, ctx)
-        say(f"Auto allocator: VRAM {plan['vram_mib']} MiB ({plan['free_mib']} free), weights est. {plan['weights_est_mib']} MiB -> expert cache {plan['expert_cache_mib']} MiB, ctx {ctx}, KV {kv}")
-    draft = draft if qwen4 else None
-    argv += gguf_extra_args(model, draft)
+        say(f"Auto allocator: VRAM {plan['vram_mib']} MiB ({plan['free_mib']} free), weights est. {plan['weights_est_mib']} MiB, {plan['n_cpu_moe']} CPU expert layers -> expert cache {plan['expert_cache_mib']} MiB, ctx {ctx}, KV {kv}")
+    draft = draft if qwen4 and not getattr(args, "no_draft", False) else None
+    argv += gguf_extra_args(model, draft, binary == "bel-server")
     return argv, ctx, threads, draft
 
 
@@ -1245,6 +1257,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--max-tokens", type=int, default=0)
     run.add_argument("--context", type=int, default=0)
     run.add_argument("--threads", type=int, default=0)
+    run.add_argument("--n-cpu-moe", type=int, default=0, help="Qwen4: expert layers kept on CPU (default 25)")
+    run.add_argument("--no-draft", action="store_true", help="Qwen4: run without the DFlash2 draft")
     run.add_argument("--no-oracle", action="store_true")
     run.add_argument("--no-display-prompt", action="store_true")
     run.add_argument("--set", dest="set_values", action="append", default=[], metavar="KEY=VALUE", help=SET_HELP)
@@ -1257,6 +1271,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=0)
     serve.add_argument("--context", type=int, default=0)
     serve.add_argument("--threads", type=int, default=0)
+    serve.add_argument("--n-cpu-moe", type=int, default=0, help="Qwen4: expert layers kept on CPU (default 25)")
+    serve.add_argument("--no-draft", action="store_true", help="Qwen4: run without the DFlash2 draft")
     serve.add_argument("--no-oracle", action="store_true")
     serve.add_argument("--no-webui", action="store_true")
     serve.add_argument("--set", dest="set_values", action="append", default=[], metavar="KEY=VALUE", help=SET_HELP)
