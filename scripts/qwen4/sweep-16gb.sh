@@ -49,7 +49,7 @@ run_one() {
   # ~10 tokens per filler sentence
   pre=$(prompt_json 1 $((PREFILL_TOKENS / 10)) | curl -s "http://127.0.0.1:$PORT/completion" -H 'Content-Type: application/json' -d @- \
         | python3 -c 'import json,sys; t=json.load(sys.stdin)["timings"]; print("%.0f (%d tok)" % (t["prompt_per_second"], t["prompt_n"]))') || pre=fail
-  vram=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)
+  vram=$(nvidia-smi ${CUDA_VISIBLE_DEVICES:+-i "${CUDA_VISIBLE_DEVICES%%,*}"} --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1)
   printf '%-10s decode %6s tok/s   prefill %s tok/s   VRAM %s MiB\n' "$name" "$dec" "$pre" "$vram"
   # the launcher does not forward SIGTERM to bel-server
   pkill -TERM -P "$pid" 2>/dev/null || true; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
