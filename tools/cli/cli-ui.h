@@ -185,7 +185,7 @@ namespace ui {
                 g_model_name.erase(g_model_name.size() - sfx.size());
             }
         }
-        g_mode_name  = is_local ? "local (sm_86)" : "remote";
+        g_mode_name  = is_local ? "local" : "remote";
         g_ctx_capacity = ctx_cap;
     }
 

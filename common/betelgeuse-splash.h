@@ -81,9 +81,9 @@ inline void betelgeuse_show_splash(bool use_color = true) {
     // 2. Block-art banner from betelgeuse-splash.sh
     if (use_color) {
         std::fprintf(stdout, "%s\n", betelgeuse_banner);
-        std::fprintf(stdout, "  \033[1;38;2;170;30;45mBetelgeuse\033[0m \033[38;2;160;140;135m(Alpha-Orionis)\033[0m\033[38;2;100;75;70m \xc2\xb7 \033[0;38;2;237;170;67mv%s\033[0m\033[38;2;100;75;70m \xc2\xb7 \033[0;38;2;160;140;135mfrontier-scale MoE \xc2\xb7 12GB VRAM\033[0m\n\n", BETELGEUSE_VERSION);
+        std::fprintf(stdout, "  \033[1;38;2;170;30;45mBetelgeuse\033[0m \033[38;2;160;140;135m(Alpha-Orionis)\033[0m\033[38;2;100;75;70m \xc2\xb7 \033[0;38;2;237;170;67mv%s\033[0m\033[38;2;100;75;70m \xc2\xb7 \033[0;38;2;160;140;135mfrontier-scale MoE\033[0m\n\n", BETELGEUSE_VERSION);
     } else {
-        std::fprintf(stdout, "  Betelgeuse v%s (Alpha-Orionis) - frontier-scale MoE - 12GB VRAM\n\n", BETELGEUSE_VERSION);
+        std::fprintf(stdout, "  Betelgeuse v%s (Alpha-Orionis) - frontier-scale MoE\n\n", BETELGEUSE_VERSION);
     }
     std::fflush(stdout);
 }
