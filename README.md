@@ -12,13 +12,13 @@
 High-performance local inference on the hardware you already own.</p>
 
 <p align="center">
-  <a href="#models">Models</a> · <a href="#install">Install</a> · <a href="#performance">Performance</a> · <a href="#hardware">Hardware</a> · <a href="#api">API</a> · <a href="#documentation">Documentation</a> · <a href="#support-betelgeuse">Support</a>
+  <a href="#this-fork-rtx-4080-16-gb--qwen4">This fork</a> · <a href="#models">Models</a> · <a href="#install">Install</a> · <a href="#performance">Performance</a> · <a href="#hardware">Hardware</a> · <a href="#api">API</a> · <a href="#documentation">Documentation</a> · <a href="#support-betelgeuse">Support</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/Betelgeuse-AI/Betelgeuse/releases/latest"><img src="https://img.shields.io/github/v/release/Betelgeuse-AI/Betelgeuse?label=release&color=B91C2E" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-success" alt="MIT licence"></a>
-  <img src="https://img.shields.io/badge/Linux%20x86--64-CUDA%20SM86-981E32" alt="Linux x86-64 CUDA SM86">
+  <img src="https://img.shields.io/badge/Linux%20x86--64-CUDA%20SM86%20%C2%B7%20SM89-981E32" alt="Linux x86-64 CUDA SM86 and SM89">
   <a href="https://huggingface.co/Betelgeuse-AI"><img src="https://img.shields.io/badge/Hugging%20Face-Betelgeuse--AI-EDAA43" alt="Betelgeuse-AI on Hugging Face"></a>
   <a href="https://buymeacoffee.com/zyxciss"><img src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?logo=buymeacoffee&logoColor=000" alt="Support Betelgeuse on Buy Me a Coffee"></a>
 </p>
@@ -26,6 +26,82 @@ High-performance local inference on the hardware you already own.</p>
 <p align="center"><sub><b>English</b> · <a href="docs/lang/README.zh-CN.md">简体中文</a> · <a href="docs/lang/README.ja.md">日本語</a> · <a href="docs/lang/README.de.md">Deutsch</a> · <a href="docs/lang/README.fr.md">Français</a> · <a href="docs/lang/README.es.md">Español</a> · <a href="docs/lang/README.pt-BR.md">Português</a> · <a href="docs/lang/README.pl.md">Polski</a></sub></p>
 
 Betelgeuse is a C++ inference engine based on llama.cpp, tuned to squeeze real throughput and very long context out of consumer GPUs. It runs Qwen4 GGUF models with host-backed NVFP4 KV cache (BasinKV) at up to 512K context on a 12 GB card, and Inkling 2 Mini natively from its original safetensors checkpoint — no conversion, no extra quantisation of target weights.
+
+> [!NOTE]
+> **This is a personal fork** of [Betelgeuse-AI/Betelgeuse](https://github.com/Betelgeuse-AI/Betelgeuse), tuned for an **RTX 4080 16 GB (SM89) + 32 GB DDR5** with a Qwen4 focus. Everything below the fork section is the upstream README; upstream install links and release archives (SM86) do not include these changes, so build from source.
+
+## This fork: RTX 4080 16 GB + Qwen4
+
+Upstream validates on an RTX 3060 12 GB. This fork adds defaults and fixes for 16 GiB Ada cards, mainly for **Qwen4-35B-A3B**.
+
+> [!WARNING]
+> **Not benchmarked yet.** None of these changes has been measured on an RTX 4080. The performance table further down is upstream's RTX 3060 numbers, not this fork's. If a run hits OOM, pass a smaller `--moe-cache-mib` after the model args.
+
+### What changes on a 16 GiB+ GPU
+
+| | Upstream (12 GB) | This fork (16 GiB+) |
+| --- | --- | --- |
+| Qwen4 default context | 4K | **64K** (`-c 65536`) |
+| Qwen4 KV cache | q4_0 | **q8_0** (`-ctk q8_0 -ctv q8_0`) |
+| Prefill ubatch | 2048 | **4096** (`--prefill-ubatch 4096`) |
+| Expert cache | fixed, max 4096 MiB | **sized from free VRAM** on the selected GPU (~5.6 GiB at 64K on an idle 4080) |
+| Inkling KV | k8v4 | i8r below 128K, k8v4 above |
+| Native Inkling prefill GEMM | sm_86 only | sm_86 **and sm_89** |
+
+12 GB cards keep upstream defaults. `--context` and any flags after the model args still win.
+
+### New launcher flags
+
+- `--n-cpu-moe N` (default 25): how many expert layers stay on the CPU. The expert cache grows or shrinks by 416 MiB per layer to match.
+- `--no-draft`: turns off the DFlash2 draft model.
+
+### Build for SM89
+
+The SM86 prebuilt runs on Ada, but a native build targets it directly:
+
+```sh
+cmake -S . -B build-sm89 -DCMAKE_BUILD_TYPE=Release \
+  -DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CUDA_GRAPHS=ON \
+  -DGGML_CUDA_ARCHITECTURES=89 -DCMAKE_CUDA_ARCHITECTURES=89 -DGGML_NATIVE=ON \
+  -DLLAMA_BUILD_INKLING2_ENGINE=ON -DLLAMA_BUILD_SERVER=ON \
+  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
+  -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF
+cmake --build build-sm89 --target bel-server bel-cli llama-ink2 -j
+export BETELGEUSE_BIN=$PWD/build-sm89/bin
+```
+
+Full recipe with ccache: [docs/hardware.md](docs/hardware.md#rtx-40-series-sm89-eg-rtx-4080-16-gb).
+
+### Find the best settings on your card
+
+```sh
+scripts/qwen4/sweep-16gb.sh            # all variants
+scripts/qwen4/sweep-16gb.sh ncmoe23 ncmoe27   # a subset
+```
+
+Needs `betelgeuse` on PATH and the model pulled. It prints decode tok/s, 16K prefill tok/s and VRAM for `--n-cpu-moe` 23/25/27, 128K context, `--moe-cache-cpu-share 0.5`, draft n-max 4 and no draft.
+
+### Bug fixes
+
+**Qwen4 / BasinKV**
+- Race in the host KV store: history past ~250K tokens could be read from a reused pinned buffer.
+- `--prefill-ubatch` above 8192 no longer crashes (`write_rows` splits big batches).
+- O(1) LRU for hot blocks and RAM history (was a linear scan per block).
+- Layer-stream buffers (~600 MiB at 512K) freed after prefill so the expert cache gets that VRAM back.
+- Expert-cache restore after prefill retries smaller instead of throwing.
+- Oracle prefetch ordering fixed; NULL passed to `%s` in a log.
+
+**Inkling 2**
+- Server stops the engine when the client disconnects.
+- A malformed token line no longer leaks output into the next request.
+- Use-after-free at shutdown in embedded mode fixed; no more `exit(1)` from `kv_fit` in batch verify.
+- Large pinned image buffers freed after each request; extra checkpoint and header checks.
+
+**Launcher (`betelgeuse`)**
+- `run` uses the same load flags as `serve`; `bel-cli` draft flag fixed.
+- Resumes complete `.part` downloads offline; one quant per HF repo (`org/repo:QUANT`); `pull --repo` no longer pulls Inkling.
+- Numeric driver check, working `update`, health check on the served host, Windows binaries.
+- HF token is no longer sent to other hosts on redirects.
 
 ## Models
 
