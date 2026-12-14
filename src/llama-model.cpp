@@ -2706,7 +2706,7 @@ void llama_model::audit_residency() const {
             for (const auto & m : pimpl->mappings) {
                 if (!m) continue;
                 const char * a = (const char *) m->addr();
-                if (base >= (void *) a && base < (void *) (a + m->size())) { in_map = true; break; }
+                if (base >= (const void *) a && base < (const void *) (a + m->size())) { in_map = true; break; }
             }
             if (in_map) vram_alias += (double) ggml_nbytes(t);
             else vram_real += (double) ggml_nbytes(t);
