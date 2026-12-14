@@ -67,7 +67,7 @@ betelgeuse run qwen4-35b-a3b
 
 Needs the NVIDIA driver, CUDA toolkit (`nvcc`), `cmake`, `python3`, `git` and `liburing-dev`.
 
-Windows (PowerShell):
+Windows (PowerShell) - nothing to build, only the NVIDIA driver (551.61+) and Python 3 are needed:
 
 ```powershell
 git clone https://github.com/Kxrbx/Betelgeuse; cd Betelgeuse
@@ -75,9 +75,9 @@ powershell -ExecutionPolicy Bypass -File scripts\setup-fork.ps1
 betelgeuse run qwen4-35b-a3b
 ```
 
-Needs the NVIDIA driver, CUDA toolkit (`nvcc`), Visual Studio 2022 or Build Tools with "Desktop development with C++", `cmake`, `python`, `git`. Open a new terminal afterwards so `betelgeuse` is on PATH. Windows builds are not validated upstream (io_uring is stubbed out on Windows), so expect rough edges and report what you see.
+This downloads the sm_89 build that the `fork-windows-release` GitHub Action publishes (run it from the Actions tab, or it runs on its own when its file changes on `main`), installs `betelgeuse` and pulls Qwen4. Open a new terminal afterwards so `betelgeuse` is on PATH. Add `-Build` to compile from source instead (needs the CUDA toolkit, Visual Studio 2022 "Desktop development with C++", `cmake`, `git`). Windows builds are not validated upstream (io_uring is stubbed out on Windows), so expect rough edges and report what you see.
 
-Options (both scripts): `--no-model` / `-NoModel` (build only), `--no-draft` / `-NoDraft` (skip the draft model). The scripts detect your GPU's SM (89 on a 4080). Manual cmake recipe: [docs/hardware.md](docs/hardware.md#rtx-40-series-sm89-eg-rtx-4080-16-gb).
+Options: `--no-model` / `-NoModel` (skip the download), `--no-draft` / `-NoDraft` (skip the draft model). Source builds detect your GPU's SM (89 on a 4080). Manual cmake recipe: [docs/hardware.md](docs/hardware.md#rtx-40-series-sm89-eg-rtx-4080-16-gb).
 
 ### Find the best settings on your card
 
