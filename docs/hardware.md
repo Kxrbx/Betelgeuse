@@ -39,7 +39,7 @@ cmake --build build-sm89 --target bel-server bel-cli llama-ink2 -j
 Then point the launcher at it with `BETELGEUSE_BIN=$PWD/build-sm89/bin`.
 
 On 16 GiB cards the launcher sizes the Qwen4 expert cache from the free VRAM (`memory.total -
-memory.used` from nvidia-smi, on the `CUDA_VISIBLE_DEVICES` GPU or the largest one): about 4608 MiB
+memory.used` from nvidia-smi, on the `CUDA_VISIBLE_DEVICES` GPU or the largest one): about 5120 MiB
 on an idle 16 GB card with UD-IQ4_XS at 128K, against 4096 MiB max
 on 12 GB cards. Qwen4 defaults on 16 GiB+ are `-c 131072` (65536 when less than 2 GiB of expert cache
 would remain, for example with a busy desktop) with `-ctk q8_0 -ctv q8_0` (only 10 of 40 layers hold KV;
