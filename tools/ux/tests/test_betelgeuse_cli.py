@@ -212,17 +212,29 @@ class ConfigTest(unittest.TestCase):
     def test_expert_cache_scales_with_vram(self):
         model = Path("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
         self.assertEqual(module.auto_config({"gpu": {"vram_mib": 12288}}, model)["expert_cache_mib"], 2560)
-        self.assertEqual(module.auto_config({"gpu": {"vram_mib": 16376}}, model)["expert_cache_mib"], 6144)
+        self.assertEqual(module.auto_config({"gpu": {"vram_mib": 16376}}, model)["expert_cache_mib"], 5632)
+        self.assertEqual(module.auto_config({"gpu": {"vram_mib": 16376}}, model, 32768)["expert_cache_mib"], 6144)
         self.assertEqual(module.auto_config({"gpu": {"vram_mib": 24564}}, model)["expert_cache_mib"], 10240)
         gsq = Path("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf")
         self.assertEqual(module.auto_config({"gpu": {"vram_mib": 15000}}, gsq)["expert_cache_mib"], 4096)
 
 
+    def test_n_cpu_moe_moves_vram_between_layers_and_cache(self):
+        model = Path("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        hw = {"gpu": {"vram_mib": 16376}}
+        self.assertEqual(module.auto_config(hw, model, 32768, 25)["expert_cache_mib"], 6144)
+        fewer = module.auto_config(hw, model, 32768, 23)
+        self.assertEqual((fewer["n_cpu_moe"], fewer["expert_cache_mib"]), (23, 5376))
+        self.assertEqual(module.auto_config({"gpu": {"vram_mib": 24564}}, model, 32768, 20)["expert_cache_mib"], 8192)
+        with self.assertRaises(SystemExit):
+            module.auto_config(hw, model, 32768, 40)
+
+
     def test_expert_cache_uses_free_vram(self):
         model = Path("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
         plan = module.auto_config({"gpu": {"vram_mib": 16376, "used_mib": 1000}}, model)
-        self.assertEqual(plan["expert_cache_mib"], 5120)
-        self.assertEqual((plan["context"], plan["kv_type"]), (32768, "q8_0"))
+        self.assertEqual(plan["expert_cache_mib"], 4608)
+        self.assertEqual((plan["context"], plan["kv_type"]), (65536, "q8_0"))
         small = module.auto_config({"gpu": {"vram_mib": 12288, "used_mib": 0}}, model)
         self.assertEqual((small["expert_cache_mib"], small["context"], small["kv_type"]), (2560, 4096, "q4_0"))
 
@@ -287,7 +299,8 @@ class GgufArgsTest(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0)
 
         args = type("Args", (), {"context": context, "threads": 2, "prompt": None, "one_shot": False,
-                                 "max_tokens": 0, "no_display_prompt": False, "extra": []})()
+                                 "max_tokens": 0, "no_display_prompt": False, "extra": [],
+                                 "no_draft": getattr(self, "no_draft", False)})()
         qwen4 = module.is_qwen4_35b(model_name)
         with patch.object(module, "find_binary", return_value=Path("bel-cli")), \
                 patch.object(module.subprocess, "run", side_effect=fake_run):
@@ -301,14 +314,23 @@ class GgufArgsTest(unittest.TestCase):
     def test_qwen4_16gb_defaults(self):
         hw = {"gpu": {"vram_mib": 16376, "used_mib": 0}, "cpu": {"physical": 8}}
         argv = self.run_gguf("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", hw)
-        self.assertEqual(self.opt(argv, "-c"), "32768")
+        self.assertEqual(self.opt(argv, "-c"), "65536")
         self.assertEqual((self.opt(argv, "-ctk"), self.opt(argv, "-ctv")), ("q8_0", "q8_0"))
         self.assertEqual(self.opt(argv, "--prefill-ubatch"), "4096")
         self.assertEqual(self.opt(argv, "--prefill-min-tokens"), "4096")
-        self.assertEqual(self.opt(argv, "--moe-cache-mib"), "6144")
+        self.assertEqual(self.opt(argv, "--moe-cache-mib"), "5632")
         n = self.opt(argv, "--n-cpu-moe")
         self.assertTrue(self.opt(argv, "-ot").startswith(f"blk\\.{n}\\."))
         self.assertEqual((self.opt(argv, "--load-mode"), self.opt(argv, "--lazy-mode")), ("none", "on"))
+
+    def test_cli_draft_skips_server_only_flag(self):
+        hw = {"gpu": {"vram_mib": 16376, "used_mib": 0}, "cpu": {"physical": 8}}
+        argv = self.run_gguf("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", hw, draft=Path("draft.gguf"))
+        self.assertEqual(self.opt(argv, "--spec-type"), "draft-dflash2")
+        self.assertNotIn("--spec-draft-adaptive", argv)
+        self.assertIn("--spec-draft-adaptive", module.gguf_extra_args(Path("m.gguf"), Path("draft.gguf"), True))
+        self.no_draft = True
+        self.assertNotIn("--spec-type", self.run_gguf("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", hw, draft=Path("draft.gguf")))
 
     def test_qwen4_12gb_unchanged(self):
         hw = {"gpu": {"vram_mib": 12288, "used_mib": 0}, "cpu": {"physical": 6}}
