@@ -675,14 +675,16 @@ def auto_config(hw: dict, model_path: Path, ctx: int = 0, n_cpu_moe: int = 0) ->
     # 4096 MiB is the largest measured cache (12 GiB cards). 16 GiB+ cards get the free VRAM, up to the CPU layers of experts.
     big = vram >= 16000
     cap = (n_cpu_moe * QWEN4_LAYER_EXPERTS_MIB) // 256 * 256 if big else 4096
-    # only 10 of 40 layers hold KV, so 64K costs ~1 GiB of expert cache
-    context = ctx or (65536 if big else 4096)
-    # 16 GiB+ uses q8_0 KV: ~340 MiB at 32K + ~45 MiB indexer, reserve 512 MiB per 32K
-    kv_reserve = context * 512 // 32768 if big else 0
-    if vram:
-        cache = max(0, min(cap, ((free - weights_est - 1536 - kv_reserve) // 256) * 256))
-    else:
-        cache = 2800
+    def cache_for(context: int) -> int:
+        if not vram:
+            return 2800
+        # 16 GiB+ uses q8_0 KV: ~385 MiB per 32K incl. the indexer, reserve 512 MiB per 32K
+        kv_reserve = context * 512 // 32768 if big else 0
+        return max(0, min(cap, ((free - weights_est - 1536 - kv_reserve) // 256) * 256))
+
+    # only 10 of 40 layers hold KV: 128K costs ~1.5 GiB of VRAM. Keep 128K while >= 2 GiB of expert cache remains
+    context = ctx or (131072 if big and cache_for(131072) >= 2048 else 65536 if big else 4096)
+    cache = cache_for(context)
     return {"vram_mib": vram, "free_mib": free, "weights_est_mib": weights_est, "expert_cache_mib": cache,
             "context": context, "kv_type": "q8_0" if big else "q4_0", "n_cpu_moe": n_cpu_moe}
 

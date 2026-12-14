@@ -39,11 +39,14 @@ cmake --build build-sm89 --target bel-server bel-cli llama-ink2 -j
 Then point the launcher at it with `BETELGEUSE_BIN=$PWD/build-sm89/bin`.
 
 On 16 GiB cards the launcher sizes the Qwen4 expert cache from the free VRAM (`memory.total -
-memory.used` from nvidia-smi, on the `CUDA_VISIBLE_DEVICES` GPU or the largest one): about 6144 MiB
-on an idle 16 GB card with UD-IQ4_XS at 32K, about 5632 MiB at the 64K default, against 4096 MiB max
-on 12 GB cards. Qwen4 defaults on 16 GiB+ are `-c 65536` with `-ctk q8_0 -ctv q8_0` (only 10 of 40
-layers hold KV; 512 MiB per 32K is reserved) and `--prefill-ubatch 4096`; 12 GB cards keep `-c 4096`
-and q4_0 KV. `--n-cpu-moe N` (default 25) moves expert layers between the CPU and the GPU; the expert
+memory.used` from nvidia-smi, on the `CUDA_VISIBLE_DEVICES` GPU or the largest one): about 4608 MiB
+on an idle 16 GB card with UD-IQ4_XS at 128K, against 4096 MiB max
+on 12 GB cards. Qwen4 defaults on 16 GiB+ are `-c 131072` (65536 when less than 2 GiB of expert cache
+would remain, for example with a busy desktop) with `-ctk q8_0 -ctv q8_0` (only 10 of 40 layers hold KV;
+512 MiB per 32K is reserved) and `--prefill-ubatch 4096`; 12 GB cards keep `-c 4096` and q4_0 KV.
+Set the same window in your client: with `--context N` the server refuses any request of N tokens or
+more with `exceed_context_size_error`, and the generation stops when N is full (context shift is off by
+default and is not validated with the QSA indexer). `--n-cpu-moe N` (default 25) moves expert layers between the CPU and the GPU; the expert
 cache shrinks or grows by 416 MiB per layer to match. `--no-draft` turns off the DFlash2 draft. Inkling on 16 GiB+ uses the
 server default KV (i8r) below 128K context and k8v4 above. `--context` and extra flags after the
 model args still win. These sizes are not yet measured on SM89; if a run hits OOM, pass a smaller

@@ -212,7 +212,7 @@ class ConfigTest(unittest.TestCase):
     def test_expert_cache_scales_with_vram(self):
         model = Path("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
         self.assertEqual(module.auto_config({"gpu": {"vram_mib": 12288}}, model)["expert_cache_mib"], 2560)
-        self.assertEqual(module.auto_config({"gpu": {"vram_mib": 16376}}, model)["expert_cache_mib"], 5632)
+        self.assertEqual(module.auto_config({"gpu": {"vram_mib": 16376}}, model)["expert_cache_mib"], 4608)
         self.assertEqual(module.auto_config({"gpu": {"vram_mib": 16376}}, model, 32768)["expert_cache_mib"], 6144)
         self.assertEqual(module.auto_config({"gpu": {"vram_mib": 24564}}, model)["expert_cache_mib"], 10240)
         gsq = Path("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf")
@@ -233,8 +233,12 @@ class ConfigTest(unittest.TestCase):
     def test_expert_cache_uses_free_vram(self):
         model = Path("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
         plan = module.auto_config({"gpu": {"vram_mib": 16376, "used_mib": 1000}}, model)
-        self.assertEqual(plan["expert_cache_mib"], 4608)
-        self.assertEqual((plan["context"], plan["kv_type"]), (65536, "q8_0"))
+        self.assertEqual(plan["expert_cache_mib"], 3584)
+        self.assertEqual((plan["context"], plan["kv_type"]), (131072, "q8_0"))
+        desktop = module.auto_config({"gpu": {"vram_mib": 16376, "used_mib": 2441}}, model)
+        self.assertEqual((desktop["context"], desktop["expert_cache_mib"]), (131072, 2304))
+        tight = module.auto_config({"gpu": {"vram_mib": 16376, "used_mib": 3500}}, model)
+        self.assertEqual((tight["context"], tight["expert_cache_mib"]), (65536, 2304))
         small = module.auto_config({"gpu": {"vram_mib": 12288, "used_mib": 0}}, model)
         self.assertEqual((small["expert_cache_mib"], small["context"], small["kv_type"]), (2560, 4096, "q4_0"))
 
@@ -314,11 +318,11 @@ class GgufArgsTest(unittest.TestCase):
     def test_qwen4_16gb_defaults(self):
         hw = {"gpu": {"vram_mib": 16376, "used_mib": 0}, "cpu": {"physical": 8}}
         argv = self.run_gguf("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", hw)
-        self.assertEqual(self.opt(argv, "-c"), "65536")
+        self.assertEqual(self.opt(argv, "-c"), "131072")
         self.assertEqual((self.opt(argv, "-ctk"), self.opt(argv, "-ctv")), ("q8_0", "q8_0"))
         self.assertEqual(self.opt(argv, "--prefill-ubatch"), "4096")
         self.assertEqual(self.opt(argv, "--prefill-min-tokens"), "4096")
-        self.assertEqual(self.opt(argv, "--moe-cache-mib"), "5632")
+        self.assertEqual(self.opt(argv, "--moe-cache-mib"), "4608")
         n = self.opt(argv, "--n-cpu-moe")
         self.assertTrue(self.opt(argv, "-ot").startswith(f"blk\\.{n}\\."))
         self.assertEqual((self.opt(argv, "--load-mode"), self.opt(argv, "--lazy-mode")), ("none", "on"))
