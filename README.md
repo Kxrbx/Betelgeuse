@@ -28,7 +28,7 @@ High-performance local inference on the hardware you already own.</p>
 Betelgeuse is a C++ inference engine based on llama.cpp, tuned to squeeze real throughput and very long context out of consumer GPUs. It runs Qwen4 GGUF models with host-backed NVFP4 KV cache (BasinKV) at up to 512K context on a 12 GB card, and Inkling 2 Mini natively from its original safetensors checkpoint — no conversion, no extra quantisation of target weights.
 
 > [!NOTE]
-> **This is a personal fork** of [Betelgeuse-AI/Betelgeuse](https://github.com/Betelgeuse-AI/Betelgeuse), tuned for an **RTX 4080 16 GB (SM89) + 32 GB DDR5** with a Qwen4 focus. Everything below the fork section is the upstream README; upstream install links and release archives (SM86) do not include these changes, so build from source.
+> **This is a personal fork** of [Betelgeuse-AI/Betelgeuse](https://github.com/Betelgeuse-AI/Betelgeuse), tuned for an **RTX 4080 16 GB (SM89) + 32 GB DDR5** with a Qwen4 focus. Everything below the fork section is the upstream README; upstream install links and release archives (SM86) do not include these changes, so use `scripts/setup-fork.sh` (see below).
 
 ## This fork: RTX 4080 16 GB + Qwen4
 
@@ -55,22 +55,15 @@ Upstream validates on an RTX 3060 12 GB. This fork adds defaults and fixes for 1
 - `--n-cpu-moe N` (default 25): how many expert layers stay on the CPU. The expert cache grows or shrinks by 416 MiB per layer to match.
 - `--no-draft`: turns off the DFlash2 draft model.
 
-### Build for SM89
-
-The SM86 prebuilt runs on Ada, but a native build targets it directly:
+### Setup (one command)
 
 ```sh
-cmake -S . -B build-sm89 -DCMAKE_BUILD_TYPE=Release \
-  -DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CUDA_GRAPHS=ON \
-  -DGGML_CUDA_ARCHITECTURES=89 -DCMAKE_CUDA_ARCHITECTURES=89 -DGGML_NATIVE=ON \
-  -DLLAMA_BUILD_INKLING2_ENGINE=ON -DLLAMA_BUILD_SERVER=ON \
-  -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF \
-  -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF
-cmake --build build-sm89 --target bel-server bel-cli llama-ink2 -j
-export BETELGEUSE_BIN=$PWD/build-sm89/bin
+git clone https://github.com/Kxrbx/Betelgeuse && cd Betelgeuse
+scripts/setup-fork.sh        # checks deps, builds for your GPU into ./build, installs `betelgeuse`, pulls Qwen4
+betelgeuse run qwen4-35b-a3b
 ```
 
-Full recipe with ccache: [docs/hardware.md](docs/hardware.md#rtx-40-series-sm89-eg-rtx-4080-16-gb).
+Needs the NVIDIA driver, CUDA toolkit (`nvcc`), `cmake`, `python3`, `git` and `liburing-dev`. Options: `--no-model` (build only), `--no-draft` (skip the draft model). The script detects your GPU's SM (89 on a 4080). Manual cmake recipe: [docs/hardware.md](docs/hardware.md#rtx-40-series-sm89-eg-rtx-4080-16-gb).
 
 ### Find the best settings on your card
 
