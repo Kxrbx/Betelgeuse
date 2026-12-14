@@ -2284,8 +2284,9 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
         case GGML_OP_MOE_SLOT_RESOLVE_KICK:
         case GGML_OP_MOE_SLOT_RESOLVE_WAIT:
         case GGML_OP_MOE_SLOT_PREKICK:
+        case GGML_OP_MOE_EXPERT_PP:
             {
-                GGML_ABORT("MOE_SLOT_RESOLVE_KICK/WAIT/PREKICK are CUDA-graph ops; moe direct-IO paging requires CUDA");
+                GGML_ABORT("MOE_SLOT_RESOLVE_KICK/WAIT/PREKICK and MOE_EXPERT_PP are CUDA ops; moe direct-IO paging requires CUDA");
             } break;
         case GGML_OP_MAP_CUSTOM1:
             {
