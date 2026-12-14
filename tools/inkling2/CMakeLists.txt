@@ -1,3 +1,9 @@
+# no architecture named: ggml keeps its "native" default to its own directory, so build for the release target, sm_86
+# (pass -DCMAKE_CUDA_ARCHITECTURES=89 for RTX 40xx)
+if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES OR "${CMAKE_CUDA_ARCHITECTURES}" STREQUAL "")
+    set(CMAKE_CUDA_ARCHITECTURES 86)
+endif()
+
 find_package(CUDAToolkit REQUIRED)
 find_package(Threads REQUIRED)
 include(GNUInstallDirs)

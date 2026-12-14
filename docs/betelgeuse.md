@@ -44,6 +44,9 @@ cmake -S . -B build \
 cmake --build build --target bel-server bel-cli llama-ink2 -j
 ```
 
+For an RTX 40xx (Ada, SM89) set both architecture options to `89`. Without `CMAKE_CUDA_ARCHITECTURES` the Inkling
+engine is built for SM86.
+
 Targets:
 
 - `bel-server` - unified HTTP server with the embedded Inkling engine.
@@ -172,7 +175,7 @@ below and `docs/research-handover.md` for the release branch boundary.
 These commands use a local source build and the original checkpoint. They do not change the
 published v0.8.0 binaries. All optional features are off unless their profile is selected.
 
-Build the SM86 server and CLI:
+Build the SM86 server and CLI (use `89` in both architecture options for an RTX 40xx):
 
 ```sh
 cmake -S . -B build \

@@ -429,6 +429,11 @@ void server_response::remove_waiting_task_ids(const std::unordered_set<int> & id
     }
 }
 
+bool server_response::is_waiting(int id_task) {
+    std::unique_lock<std::mutex> lock(mutex_results);
+    return waiting_task_ids.count(id_task) != 0;
+}
+
 static server_task_result_ptr make_result_terminated(const std::unordered_set<int> & id_tasks) {
     GGML_ASSERT(!id_tasks.empty());
     auto res = std::make_unique<server_task_result_error>();

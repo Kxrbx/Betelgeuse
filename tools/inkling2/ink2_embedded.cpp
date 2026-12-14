@@ -156,6 +156,18 @@ bool embedded_read_line(std::string & line) {
     return true;
 }
 
+void embedded_close_input() {
+    const auto channel = get_active_channel();
+    if (!channel) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(channel->mutex);
+        channel->input_closed = true;
+    }
+    channel->cv.notify_all();
+}
+
 void embedded_write_line(const std::string & line) {
     const auto channel = get_active_channel();
     if (!channel) {

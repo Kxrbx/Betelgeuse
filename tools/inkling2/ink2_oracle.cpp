@@ -106,7 +106,8 @@ struct I2O2Model {
         return s;
     }
 
-    bool load(const std::string & path, const float * router_bias_slice) {
+    // n_hist: routing-history blocks after the taps (coda 3, pre 2); the layout takes 1 or 2 hidden taps
+    bool load(const std::string & path, const float * router_bias_slice, int n_hist) {
         valid = false;
         std::ifstream f(path, std::ios::binary);
         if (!f) {
@@ -126,7 +127,8 @@ struct I2O2Model {
         nl = (int) hdr[6];
         use_gb = (int) hdr[7];
         if (nl != ORACLE_NL || d_in <= 0 || d_in > 32768 || t_dim <= 0 || t_dim > 4096 ||
-            lh <= 0 || lh > 2048 || depth < 0 || depth > 8 || (d_in % 32) || (t_dim % 32) || (lh % 32)) {
+            lh <= 0 || lh > 2048 || depth < 0 || depth > 8 || (d_in % 32) || (t_dim % 32) || (lh % 32) ||
+            (d_in != ORACLE_H + n_hist * ORACLE_NL * ORACLE_NE && d_in != 2 * ORACLE_H + n_hist * ORACLE_NL * ORACLE_NE)) {
             std::fprintf(stderr, "ink2_oracle: unsupported dims in %s (%d,%d,%d,%d,%d)\n",
                          path.c_str(), d_in, t_dim, lh, depth, nl);
             return false;
@@ -1432,8 +1434,8 @@ bool ConveyorRuntime::init(const OracleConfig & cfg, OracleHostIO * io, const fl
     std::fprintf(stderr, "ink2_oracle: int8 GEMV kernel %s\n", impl_->use_vnni ? "avx-vnni" : impl_->use_avx2_i8 ? "avx2" : "scalar");
 #endif
     bool ok = true;
-    if (cfg.enable_coda) ok = ok && impl_->coda_m.load(cfg.coda_path, router_bias_12x128 + 6 * ORACLE_NE);
-    if (cfg.enable_pre)  ok = ok && impl_->pre_m.load(cfg.pre_path, router_bias_12x128);
+    if (cfg.enable_coda) ok = ok && impl_->coda_m.load(cfg.coda_path, router_bias_12x128 + 6 * ORACLE_NE, 3);
+    if (cfg.enable_pre)  ok = ok && impl_->pre_m.load(cfg.pre_path, router_bias_12x128, 2);
     if (!ok) {
         shutdown();
         return false;

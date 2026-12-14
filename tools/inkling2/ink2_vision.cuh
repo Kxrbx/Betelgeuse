@@ -471,7 +471,13 @@ std::string vis_encode(size_t start) {
     for (const auto& s : g_vis.spans) rows += (size_t) s.n;
     if (rows > g_vis.emb_cap) {
         if (g_vis.emb) CK(cudaFreeHost(g_vis.emb));
-        CK(cudaHostAlloc((void**) &g_vis.emb, rows * H * 4, cudaHostAllocDefault));
+        g_vis.emb = nullptr;
+        g_vis.emb_cap = 0;
+        if (cudaHostAlloc((void**) &g_vis.emb, rows * H * 4, cudaHostAllocDefault) != cudaSuccess) {
+            g_vis.emb = nullptr;
+            cudaGetLastError();   // (not sticky) the request fails, the server goes on
+            return "cannot pin " + std::to_string(rows * H * 4 >> 20) + " MiB for the picture rows";
+        }
         g_vis.emb_cap = rows;
     }
     for (size_t i = 0; i < g_vis.spans.size(); ++i) {

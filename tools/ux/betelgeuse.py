@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -133,12 +134,16 @@ def find_binary(name: str) -> Path:
     roots = []
     if env:
         roots.append(Path(env))
-    roots.append(install_root() / "bin")
+    root_dir = install_root()
+    # source builds: single-config (build/bin) and MSVC multi-config (build/bin/Release)
+    roots += [root_dir / "bin", root_dir / "build" / "bin" / "Release", root_dir / "build" / "bin"]
     roots += [Path(part) for part in os.environ.get("PATH", "").split(os.pathsep) if part]
+    names = [name, name + ".exe"] if os.name == "nt" else [name]
     for root in roots:
-        candidate = root / name
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
+        for base in names:
+            candidate = root / base
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
     fail(f"cannot find {name}; install Betelgeuse or set BETELGEUSE_BIN to the bin directory", 5)
 
 
@@ -169,9 +174,23 @@ def hf_headers(token: str | None = None) -> dict[str, str]:
     return headers
 
 
+class _HubRedirect(urllib.request.HTTPRedirectHandler):
+    """Drop the HF token when a redirect leaves huggingface.co (e.g. to the CDN)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        host = (urllib.parse.urlsplit(newurl).hostname or "").lower()
+        if new is not None and host != "huggingface.co" and not host.endswith(".huggingface.co"):
+            new.remove_header("Authorization")
+        return new
+
+
+_opener = urllib.request.build_opener(_HubRedirect)
+
+
 def _hf_json(url: str, token: str | None = None) -> dict:
     request = urllib.request.Request(url, headers=hf_headers(token))
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with _opener.open(request, timeout=30) as response:
         return json.load(response)
 
 
@@ -234,6 +253,12 @@ def resolve_hf_snapshot(
 def download(url: str, dest: Path, size: int, digest: str, label: str, headers: dict[str, str] | None = None) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
+    if part.is_file() and part.stat().st_size == size:
+        # interrupted during verification: no HTTP needed (a Range request would get 416)
+        if sha256(part) == digest:
+            os.replace(part, dest)
+            return
+        part.unlink()
     for attempt in range(3):
         start = part.stat().st_size if part.is_file() else 0
         if start > size:
@@ -246,7 +271,7 @@ def download(url: str, dest: Path, size: int, digest: str, label: str, headers: 
             request_headers["Range"] = f"bytes={start}-"
         request = urllib.request.Request(url, headers=request_headers)
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:
+            with _opener.open(request, timeout=60) as response:
                 if start and response.status != 206:
                     part.unlink()
                     start = 0
@@ -288,26 +313,44 @@ def nvidia_info() -> dict:
     try:
         result = subprocess.run([
             "nvidia-smi",
-            "--query-gpu=name,compute_cap,memory.total,driver_version",
+            "--query-gpu=name,compute_cap,memory.total,memory.used,driver_version,uuid",
             "--format=csv,noheader,nounits",
         ], text=True, capture_output=True)
     except OSError:
         return {}
     if result.returncode != 0:
         return {}
-    line = result.stdout.splitlines()[0] if result.stdout.strip() else ""
-    parts = [item.strip() for item in line.split(",")]
-    if len(parts) < 4:
+    gpus = []
+    for line in result.stdout.splitlines():
+        parts = [item.strip() for item in line.split(",")]
+        if len(parts) < 5:
+            continue
+        try:
+            total = int(float(parts[2]))
+        except ValueError:
+            continue
+        try:
+            used = int(float(parts[3]))
+        except ValueError:
+            used = 0
+        gpus.append({"name": parts[0], "compute_cap": parts[1], "vram_mib": total, "used_mib": used, "driver": parts[4],
+                     "uuid": parts[5] if len(parts) > 5 else ""})
+    if not gpus:
         return {}
-    try:
-        return {
-            "name": parts[0],
-            "compute_cap": parts[1],
-            "vram_mib": int(float(parts[2])),
-            "driver": parts[3],
-        }
-    except ValueError:
-        return {}
+    # shortcut: assumes CUDA and nvidia-smi enumerate in the same order (CUDA_DEVICE_ORDER=PCI_BUS_ID)
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0].strip()   # CUDA device 0 = first entry
+    if visible.isdigit() and int(visible) < len(gpus):
+        return gpus[int(visible)]
+    if visible:
+        for gpu in gpus:
+            if gpu["uuid"] and gpu["uuid"].startswith(visible):   # GPU-xxxx, possibly abbreviated
+                return gpu
+    return max(gpus, key=lambda gpu: gpu["vram_mib"])
+
+
+def driver_ok(driver: str) -> bool:
+    major = driver.split(".")[0]
+    return major.isdigit() and int(major) >= 580
 
 
 def cpu_info() -> dict:
@@ -337,6 +380,7 @@ def cpu_info() -> dict:
         "physical": len(physical) or 1,
         "avx2": "avx2" in flags,
         "vnni": "avx_vnni" in flags or "avxvnni" in flags,
+        "avx512_vnni": {"avx512f", "avx512bw", "avx512vl", "avx512_vnni"} <= flags,
     }
 
 
@@ -383,13 +427,6 @@ def load_config() -> dict:
         except (ValueError, OSError):
             warn(f"ignoring unreadable config at {path}")
     return config
-
-
-def save_config(config: dict) -> None:
-    path = config_home() / CONFIG_NAME
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(config, indent=2) + "\n")
-    say(f"Saved configuration: {path}")
 
 
 def has_checkpoint(candidate: Path) -> bool:
@@ -468,8 +505,10 @@ def choose_threads(hw: dict, requested: int) -> int:
 def oracle_state(hw: dict, config: dict) -> tuple[bool, str]:
     if not config.get("oracle", True):
         return False, "disabled in configuration"
-    if not hw["cpu"]["vnni"]:
-        return False, "CPU lacks AVX-VNNI; using ordinary native decode"
+    cpu = hw["cpu"]
+    # ink2_oracle has AVX-VNNI, AVX-512 VNNI and AVX2 INT8 paths
+    if not (cpu.get("vnni") or cpu.get("avx512_vnni") or cpu.get("avx2")):
+        return False, "CPU lacks AVX2/VNNI; using ordinary native decode"
     files = [(oracle_home() / name, digest) for name, digest in ORACLE_FILES]
     if not all(path.is_file() for path, _ in files):
         return False, "oracle files not installed; using ordinary native decode"
@@ -540,8 +579,43 @@ def find_sagittarius() -> Path | None:
     return None
 
 
-def pull_hf_files(repo: str, revision: str, paths: list[str], dest: Path) -> Path:
-    """Download specific files from a HF repo (checksums taken from the snapshot metadata)."""
+QUANT_RE = re.compile(r"[-.]((?:UD-)?(?:I?Q\d[A-Z0-9_]*|BF16|F16|F32|MXFP4[A-Z0-9_]*))$", re.IGNORECASE)
+QUANT_PREFERENCE = ("UD-IQ4_XS", "Q4_K_M")
+
+
+def gguf_quant(path: str) -> str:
+    stem = re.sub(r"-\d{5}-of-\d{5}$", "", path.rsplit("/", 1)[-1][: -len(".gguf")])
+    match = QUANT_RE.search(stem)
+    return match.group(1).upper() if match else stem
+
+
+def split_quant(repo: str) -> tuple[str, str | None]:
+    """org/repo:QUANT -> (org/repo, QUANT)."""
+    name, sep, quant = repo.partition(":")
+    return name, (quant or None) if sep else None
+
+
+def select_gguf_files(names: list[str], quant: str | None, repo: str) -> list[str]:
+    """Pick the shards of one quant (never every .gguf); shard 1 first."""
+    groups: dict[str, list[str]] = {}
+    for name in names:
+        if name.endswith(".gguf") and not name.rsplit("/", 1)[-1].startswith("mmproj"):
+            groups.setdefault(gguf_quant(name), []).append(name)
+    if not groups:
+        fail(f"no .gguf files found in {repo}")
+    if quant:
+        chosen = quant.upper()
+    elif len(groups) == 1:
+        chosen = next(iter(groups))
+    else:
+        chosen = next((q for q in QUANT_PREFERENCE if q in groups), "")
+    if chosen not in groups:
+        fail(f"choose a quant with {repo}:QUANT; available: {', '.join(sorted(groups))}")
+    return sorted(groups[chosen], key=lambda n: (0 if "00001-of-" in n else 1, n))
+
+
+def pull_hf_files(repo: str, revision: str, paths: list[str] | None, dest: Path, quant: str | None = None) -> Path:
+    """Download files from a HF repo (checksums from the snapshot metadata); paths=None picks one GGUF quant."""
     encoded_repo = "/".join(urllib.parse.quote(part, safe="") for part in repo.split("/"))
     encoded_revision = urllib.parse.quote(revision, safe="")
     try:
@@ -550,6 +624,8 @@ def pull_hf_files(repo: str, revision: str, paths: list[str], dest: Path) -> Pat
         fail(f"could not resolve Hugging Face repository {repo}@{revision}: {exc}")
     commit = snapshot.get("sha") or revision
     by_path = {item.get("rfilename"): item for item in snapshot.get("siblings") or [] if isinstance(item, dict)}
+    if paths is None:
+        paths = select_gguf_files([n for n in by_path if isinstance(n, str)], quant, f"{repo}@{revision}")
     dest.mkdir(parents=True, exist_ok=True)
     first = None
     for name in paths:
@@ -576,10 +652,11 @@ def pull_hf_files(repo: str, revision: str, paths: list[str], dest: Path) -> Pat
     return first
 
 
-def auto_config(hw: dict, model_path: Path) -> dict:
+def auto_config(hw: dict, model_path: Path, ctx: int = 0) -> dict:
     """VRAM/RAM-based allocation for GGUF runs (validated on RTX 3060 12 GiB)."""
     gpu = hw.get("gpu") or {}
     vram = int(gpu.get("vram_mib") or 0)
+    free = vram - int(gpu.get("used_mib") or 0)
     name = model_path.name.lower()
     if "ud-iq4_xs" in name:
         weights_est = 8000
@@ -588,12 +665,17 @@ def auto_config(hw: dict, model_path: Path) -> dict:
     else:
         weights_est = 7000
     # 4096 MiB is the largest measured cache (12 GiB cards). 16 GiB+ cards get the free VRAM, up to the 25 CPU layers of experts.
-    cap = 4096 if vram < 16000 else 10240
+    big = vram >= 16000
+    cap = 10240 if big else 4096
+    context = ctx or (32768 if big else 4096)
+    # 16 GiB+ uses q8_0 KV: ~340 MiB at 32K + ~45 MiB indexer, reserve 512 MiB per 32K
+    kv_reserve = context * 512 // 32768 if big else 0
     if vram:
-        cache = max(0, min(cap, ((vram - weights_est - 1536) // 256) * 256))
+        cache = max(0, min(cap, ((free - weights_est - 1536 - kv_reserve) // 256) * 256))
     else:
         cache = 2800
-    return {"vram_mib": vram, "weights_est_mib": weights_est, "expert_cache_mib": cache, "context": 4096}
+    return {"vram_mib": vram, "free_mib": free, "weights_est_mib": weights_est, "expert_cache_mib": cache,
+            "context": context, "kv_type": "q8_0" if big else "q4_0"}
 
 
 def pull_sagittarius() -> Path | None:
@@ -615,44 +697,9 @@ def pull_sagittarius() -> Path | None:
     return find_sagittarius()
 
 
-def download_gguf_repo(repo: str, revision: str, dest: Path) -> Path:
-    """Download every .gguf (except mmproj) in a Hugging Face repo; return the main shard."""
-    encoded_repo = "/".join(urllib.parse.quote(part, safe="") for part in repo.split("/"))
-    encoded_revision = urllib.parse.quote(revision, safe="")
-    try:
-        snapshot = _hf_json(f"{HF}/api/models/{encoded_repo}/revision/{encoded_revision}?blobs=true")
-    except (OSError, ValueError, urllib.error.URLError) as exc:
-        fail(f"could not resolve Hugging Face repository {repo}@{revision}: {exc}")
-    commit = snapshot.get("sha") or revision
-    files = []
-    for item in snapshot.get("siblings") or []:
-        name = item.get("rfilename") or ""
-        base = name.rsplit("/", 1)[-1]
-        if name.endswith(".gguf") and not base.startswith("mmproj"):
-            files.append(item)
-    if not files:
-        fail(f"no .gguf files found in {repo}@{revision}")
-    dest.mkdir(parents=True, exist_ok=True)
-    downloaded = []
-    for item in files:
-        name = item["rfilename"]
-        base = name.rsplit("/", 1)[-1]
-        lfs = item.get("lfs") or {}
-        digest = lfs.get("sha256") if isinstance(lfs, dict) else None
-        if not digest:
-            fail(f"{name} in {repo} has no LFS checksum; refusing unverified download")
-        size = int(item.get("size") or 0)
-        encoded_path = "/".join(urllib.parse.quote(part, safe="") for part in name.split("/"))
-        url = f"{HF}/{encoded_repo}/resolve/{urllib.parse.quote(commit, safe='')}/{encoded_path}?download=true"
-        target = dest / base
-        if verified(target, size, digest):
-            say(f"  {base}: already present")
-        else:
-            say(f"  {base}:")
-            download(url, target, size, digest, base)
-        downloaded.append(target)
-    downloaded.sort(key=lambda t: (0 if "00001-of-" in t.name else 1, t.name))
-    return downloaded[0]
+def is_qwen4_35b(name: str) -> bool:
+    lowered = name.lower()
+    return "qwen4" in lowered and "35b-a3b" in lowered
 
 
 def resolve_target(what: str, config: dict, path_arg: str | None = None) -> tuple[str, Path, Path | None]:
@@ -671,23 +718,23 @@ def resolve_target(what: str, config: dict, path_arg: str | None = None) -> tupl
         return ("qwen4", shard, find_sagittarius())
     path = Path(name).expanduser()
     if path.is_file() and path.suffix == ".gguf":
-        draft = find_sagittarius() if "qwen4" in path.name.lower() else None
-        return ("gguf", path, draft)
+        return ("gguf", path, find_sagittarius() if is_qwen4_35b(path.name) else None)
     if path.is_dir():
         ggufs = sorted(path.glob("*.gguf"))
         ggufs = [g for g in ggufs if not g.name.startswith("mmproj")]
         if ggufs:
             ggufs.sort(key=lambda t: (0 if "00001-of-" in t.name else 1, t.name))
-            return ("gguf", ggufs[0], find_sagittarius())
+            return ("gguf", ggufs[0], find_sagittarius() if is_qwen4_35b(ggufs[0].name) else None)
         model = find_model(str(path), config)
         if model is not None:
             return ("inkling", model, None)
         fail(f"no .gguf model found in {path}", 5)
     if "/" in name and " " not in name:
-        dest = data_home() / "models" / name.rsplit("/", 1)[-1]
-        main_shard = download_gguf_repo(name, "main", dest)
-        return ("gguf", main_shard, find_sagittarius())
-    fail(f"unknown model {what}; supported: qwen4-35b-a3b, inkling-2-mini, a local .gguf path, or <hf-repository>")
+        repo, quant = split_quant(name)
+        dest = data_home() / "models" / repo.rsplit("/", 1)[-1]
+        main_shard = pull_hf_files(repo, "main", None, dest, quant)
+        return ("gguf", main_shard, find_sagittarius() if is_qwen4_35b(main_shard.name) else None)
+    fail(f"unknown model {what}; supported: qwen4-35b-a3b, inkling-2-mini, a local .gguf path, or <hf-repository>[:QUANT]")
 
 
 def cmd_pull_qwen4(args: argparse.Namespace) -> None:
@@ -695,10 +742,8 @@ def cmd_pull_qwen4(args: argparse.Namespace) -> None:
     repo = getattr(args, "repo", None)
     if repo:
         say(f"Pulling Qwen4 GGUF from {repo} into {dest}")
-        if repo == QWEN4_REPO:
-            pull_hf_files(repo, args.revision, QWEN4_REPO_FILES, dest)
-        else:
-            download_gguf_repo(repo, args.revision, dest)
+        repo, quant = split_quant(repo)
+        pull_hf_files(repo, args.revision, QWEN4_REPO_FILES if repo == QWEN4_REPO and not quant else None, dest, quant)
     else:
         local = find_qwen4_shard()
         if local is not None and not str(local).startswith(str(dest)):
@@ -711,65 +756,45 @@ def cmd_pull_qwen4(args: argparse.Namespace) -> None:
     say("Done. Run: betelgeuse run qwen4-35b-a3b")
 
 
-def cmd_pull(args: argparse.Namespace) -> None:
-    if (args.what or "").lower() in QWEN4_ALIASES or getattr(args, "repo", None):
-        if (args.what or "").lower() in QWEN4_ALIASES:
-            cmd_pull_qwen4(args)
-            return
-    if args.what != "inkling-2-mini":
-        fail(f"unknown model {args.what}; supported: qwen4-35b-a3b, inkling-2-mini")
-    destination = Path(args.dir).expanduser() if args.dir else model_home()
-    destination.mkdir(parents=True, exist_ok=True)
+def pull_resources(repo: str, revision: str, files: list[tuple[str, str]], dest: Path, label: str) -> None:
     try:
-        resources = resolve_hf_snapshot(MODEL_REPO, args.revision, MODEL_FILES)
+        resources = resolve_hf_snapshot(repo, revision, files)
     except (OSError, ValueError, urllib.error.URLError) as exc:
-        fail(f"could not resolve Hugging Face repository {MODEL_REPO}@{args.revision}: {exc}")
-    say(f"Pulling inkling-2-mini into {destination} (snapshot {next(iter(resources.values())).revision})")
+        fail(f"could not resolve Hugging Face repository {repo}@{revision}: {exc}")
+    say(f"Pulling {label} (snapshot {next(iter(resources.values())).revision})")
     for name, resource in resources.items():
-        target = destination / name
+        target = dest / name
         if verified(target, resource.size, resource.digest):
             say(f"  {name}: already present")
             continue
         say(f"  {name}:")
         download(resource.url, target, resource.size, resource.digest, name)
+
+
+def cmd_pull(args: argparse.Namespace) -> None:
+    what = args.what or ""
+    if what.lower() in QWEN4_ALIASES:
+        cmd_pull_qwen4(args)
+        return
+    repo = getattr(args, "repo", None) or (what if "/" in what else None)
+    if repo:
+        repo, quant = split_quant(repo)
+        dest = Path(args.dir).expanduser() if args.dir else data_home() / "models" / repo.rsplit("/", 1)[-1]
+        say(f"Pulling GGUF from {repo} into {dest}")
+        shard = pull_hf_files(repo, args.revision, None, dest, quant)
+        say(f"Done. Run: betelgeuse run {shard}")
+        return
+    if what != "inkling-2-mini":
+        fail(f"unknown model {what}; supported: qwen4-35b-a3b, inkling-2-mini, <hf-repository>[:QUANT]")
+    destination = Path(args.dir).expanduser() if args.dir else model_home()
+    destination.mkdir(parents=True, exist_ok=True)
+    pull_resources(MODEL_REPO, args.revision, MODEL_FILES, destination, f"inkling-2-mini into {destination}")
     if not args.no_oracle:
-        try:
-            oracle_resources = resolve_hf_snapshot(ORACLE_REPO, "main", ORACLE_FILES)
-        except (OSError, ValueError, urllib.error.URLError) as exc:
-            fail(f"could not resolve Hugging Face repository {ORACLE_REPO}: {exc}")
-        say(f"Pulling routing oracle (snapshot {next(iter(oracle_resources.values())).revision})")
-        for name, resource in oracle_resources.items():
-            target = oracle_home() / name
-            if verified(target, resource.size, resource.digest):
-                say(f"  {name}: already present")
-                continue
-            download(resource.url, target, resource.size, resource.digest, name)
+        pull_resources(ORACLE_REPO, "main", ORACLE_FILES, oracle_home(), "routing oracle")
     if not getattr(args, "no_latent", False):
-        try:
-            latent_resources = resolve_hf_snapshot(MLA_REPO, "main", LATENT_FILES)
-        except (OSError, ValueError, urllib.error.URLError) as exc:
-            fail(f"could not resolve Hugging Face repository {MLA_REPO}: {exc}")
-        say(f"Pulling MLA latent projection (snapshot {next(iter(latent_resources.values())).revision})")
-        latent_home().mkdir(parents=True, exist_ok=True)
-        for name, resource in latent_resources.items():
-            target = latent_home() / name
-            if verified(target, resource.size, resource.digest):
-                say(f"  {name}: already present")
-                continue
-            download(resource.url, target, resource.size, resource.digest, name)
+        pull_resources(MLA_REPO, "main", LATENT_FILES, latent_home(), "MLA latent projection")
     if not getattr(args, "no_dspark", False):
-        try:
-            dspark_resources = resolve_hf_snapshot(DSPARK_REPO, "main", DSPARK_FILES)
-        except (OSError, ValueError, urllib.error.URLError) as exc:
-            fail(f"could not resolve Hugging Face repository {DSPARK_REPO}: {exc}")
-        say(f"Pulling low-bit DSpark drafter (snapshot {next(iter(dspark_resources.values())).revision})")
-        dspark_home().mkdir(parents=True, exist_ok=True)
-        for name, resource in dspark_resources.items():
-            target = dspark_home() / name
-            if verified(target, resource.size, resource.digest):
-                say(f"  {name}: already present")
-                continue
-            download(resource.url, target, resource.size, resource.digest, name)
+        pull_resources(DSPARK_REPO, "main", DSPARK_FILES, dspark_home(), "low-bit DSpark drafter")
     say("Done. Run: betelgeuse run inkling-2-mini")
 
 
@@ -853,7 +878,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     if gpu:
         sm = gpu["compute_cap"].replace(".", "")
         report("compute capability", gpu["compute_cap"] == "8.6", gpu["compute_cap"], f"Prebuilt binaries are SM86; build from source with -DGGML_CUDA_ARCHITECTURES={sm} -DCMAKE_CUDA_ARCHITECTURES={sm} (docs/hardware.md)")
-        report("driver", gpu["driver"] >= "580", gpu["driver"], "CUDA 13.3 needs driver 580 or newer")
+        report("driver", driver_ok(gpu["driver"]), gpu["driver"], "CUDA 13.3 needs driver 580 or newer")
         report("VRAM", gpu["vram_mib"] >= 10000, f"{gpu['vram_mib']} MiB", "At least 12 GB is validated")
     report("system RAM", hw["ram_gib"] >= 12, f"{hw['ram_gib']:.1f} GiB", "16 GB is validated")
     report("CPU AVX2", hw["cpu"]["avx2"], str(hw["cpu"]["avx2"]), "AVX2 is required for the packed kernels")
@@ -866,13 +891,19 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def inkling_kv_args(hw: dict, ctx: int) -> list[str]:
+    # 16 GiB+ below 128K: no KV flags so the server default (i8r) applies; k8v4 elsewhere
+    if hw["gpu"].get("vram_mib", 0) >= 16000 and ctx < 131072:
+        return []
+    return ["-ctk", "q8_0", "-ctv", "q4_0"]
+
+
 def cmd_run(args: argparse.Namespace, config: dict, hw: dict, use_oracle: bool, model: Path) -> None:
     ctx = choose_context(hw, args.context or config.get("context", 0))
     threads = choose_threads(hw, args.threads or config.get("threads", 0))
     argv = [
-        str(find_binary("bel-cli")), "-m", str(model), "-c", str(ctx), "-t", str(threads),
-        "-fa", "on", "-ctk", "q8_0", "-ctv", "q4_0",
-    ]
+        str(find_binary("bel-cli")), "-m", str(model), "-c", str(ctx), "-t", str(threads), "-fa", "on",
+    ] + inkling_kv_args(hw, ctx)
     if args.prompt:
         argv += ["-p", args.prompt]
     if args.one_shot:
@@ -895,6 +926,14 @@ def filtered_server_line(line: str) -> bool:
     ))
 
 
+def health_host(host: str) -> str:
+    if host in ("", "0.0.0.0"):
+        return "127.0.0.1"
+    if host == "::":
+        return "[::1]"
+    return f"[{host}]" if ":" in host else host
+
+
 def cmd_serve(args: argparse.Namespace, config: dict, hw: dict, use_oracle: bool, model: Path) -> None:
     ctx = choose_context(hw, args.context or config.get("context", 0))
     threads = choose_threads(hw, args.threads or config.get("threads", 0))
@@ -902,8 +941,8 @@ def cmd_serve(args: argparse.Namespace, config: dict, hw: dict, use_oracle: bool
     port = args.port or config.get("port", 8080)
     argv = [
         str(find_binary("bel-server")), "-m", str(model), "-c", str(ctx), "-t", str(threads),
-        "--host", host, "--port", str(port), "-fa", "on", "-ctk", "q8_0", "-ctv", "q4_0",
-    ]
+        "--host", host, "--port", str(port), "-fa", "on",
+    ] + inkling_kv_args(hw, ctx)
     if args.no_webui:
         argv.append("--no-webui")
     if args.extra:
@@ -926,7 +965,7 @@ def cmd_serve(args: argparse.Namespace, config: dict, hw: dict, use_oracle: bool
 
         thread = threading.Thread(target=reader, daemon=True)
         thread.start()
-        url = f"http://127.0.0.1:{port}/health"
+        url = f"http://{health_host(host)}:{port}/health"
         start = time.monotonic()
         ready = False
         try:
@@ -973,13 +1012,13 @@ def cmd_models(args: argparse.Namespace) -> None:
     say("  <org/repo>        any Hugging Face GGUF repository via betelgeuse pull/run/serve <org/repo>")
 
 
-def gguf_extra_args(model: Path, draft: Path | None, qwen4: bool) -> list[str]:
+def gguf_extra_args(model: Path, draft: Path | None) -> list[str]:
     argv: list[str] = []
     shard2_name = model.name.replace("00001-of-00002", "00002-of-00002")
     shard2 = model.with_name(shard2_name)
     if shard2.is_file() and shard2 != model:
         argv += ["--ple", str(shard2)]
-    if qwen4 and draft is not None:
+    if draft is not None:
         argv += ["--spec-type", "draft-dflash2", "-md", str(draft), "-ngld", "99",
                  "-ctkd", "bf16", "-ctvd", "bf16", "--spec-draft-n-ubatch", "64",
                  "--spec-draft-n-max", "7", "--spec-draft-n-min", "1", "--spec-draft-p-min", "0",
@@ -987,19 +1026,36 @@ def gguf_extra_args(model: Path, draft: Path | None, qwen4: bool) -> list[str]:
     return argv
 
 
-def cmd_run_gguf(args: argparse.Namespace, hw: dict, model: Path, draft: Path | None, qwen4: bool) -> None:
-    plan = auto_config(hw, model)
-    ctx = args.context or plan["context"]
+def qwen4_args(plan: dict, ctx: int) -> list[str]:
+    """Best measured legacy profile (no BasinKV): large expert cache + phase ubatch 4096."""
+    n_cpu_moe = 25
+    # keep the phase threshold reachable within the context
+    min_tokens = min(4096, max(256, ctx // 2 // 256 * 256))
+    return ["-b", "512", "-ub", "512", "--moe-cache-mib", str(plan["expert_cache_mib"]),
+            "--moe-cache-cpu-share", "0", "--prefill-min-tokens", str(min_tokens), "--prefill-ubatch", "4096",
+            "--n-cpu-moe", str(n_cpu_moe),
+            "-ot", rf"blk\.{n_cpu_moe}\.ffn_(up|down)_exps\.weight=CPU,per_layer_token_embd\.weight=CPU",
+            "--load-mode", "none", "--lazy-mode", "on", "--cache-ram", "0", "--no-warmup"]
+
+
+def gguf_base_args(binary: str, args: argparse.Namespace, hw: dict, model: Path, draft: Path | None,
+                   qwen4: bool, default_ctx: int) -> tuple[list[str], int, int, Path | None]:
+    plan = auto_config(hw, model, args.context or 0)
+    ctx = args.context or (plan["context"] if qwen4 else default_ctx)
     threads = choose_threads(hw, args.threads or 0)
-    argv = [str(find_binary("bel-cli")), "-m", str(model), "-c", str(ctx), "-t", str(threads),
-            "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0"]
+    kv = plan["kv_type"] if qwen4 else "q4_0"
+    argv = [str(find_binary(binary)), "-m", str(model), "-c", str(ctx), "-t", str(threads),
+            "-fa", "on", "-ctk", kv, "-ctv", kv]
     if qwen4:
-        # best measured legacy profile (no BasinKV): large expert cache + phase ubatch 4096
-        argv += ["-b", "512", "-ub", "512", "--moe-cache-mib", str(plan["expert_cache_mib"]),
-                 "--moe-cache-cpu-share", "0", "--prefill-min-tokens", "4096", "--prefill-ubatch", "2048",
-                 "--n-cpu-moe", "25", "-ot", r"blk\.25\.ffn_(up|down)_exps\.weight=CPU,per_layer_token_embd\.weight=CPU"]
-        say(f"Auto allocator: VRAM {plan['vram_mib']} MiB, weights est. {plan['weights_est_mib']} MiB -> expert cache {plan['expert_cache_mib']} MiB, ctx {ctx}")
-    argv += gguf_extra_args(model, draft, qwen4)
+        argv += qwen4_args(plan, ctx)
+        say(f"Auto allocator: VRAM {plan['vram_mib']} MiB ({plan['free_mib']} free), weights est. {plan['weights_est_mib']} MiB -> expert cache {plan['expert_cache_mib']} MiB, ctx {ctx}, KV {kv}")
+    draft = draft if qwen4 else None
+    argv += gguf_extra_args(model, draft)
+    return argv, ctx, threads, draft
+
+
+def cmd_run_gguf(args: argparse.Namespace, hw: dict, model: Path, draft: Path | None, qwen4: bool) -> None:
+    argv, ctx, threads, draft = gguf_base_args("bel-cli", args, hw, model, draft, qwen4, 4096)
     if getattr(args, "prompt", None):
         argv += ["-p", args.prompt]
     if getattr(args, "one_shot", False):
@@ -1015,21 +1071,10 @@ def cmd_run_gguf(args: argparse.Namespace, hw: dict, model: Path, draft: Path | 
 
 
 def cmd_serve_gguf(args: argparse.Namespace, hw: dict, model: Path, draft: Path | None, qwen4: bool, config: dict) -> None:
-    plan = auto_config(hw, model)
-    ctx = args.context or (4096 if qwen4 else 8192)
-    threads = choose_threads(hw, args.threads or 0)
     host = getattr(args, "host", None) or config.get("host", "127.0.0.1")
     port = getattr(args, "port", 0) or config.get("port", 8080)
-    argv = [str(find_binary("bel-server")), "-m", str(model), "-c", str(ctx), "-t", str(threads),
-            "--host", host, "--port", str(port), "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0"]
-    if qwen4:
-        # best measured legacy profile (no BasinKV); see betelgeuse -dev for the 512K BasinKV launch
-        argv += ["-b", "512", "-ub", "512", "--moe-cache-mib", str(plan["expert_cache_mib"]),
-                 "--moe-cache-cpu-share", "0", "--prefill-min-tokens", "4096", "--prefill-ubatch", "2048",
-                 "--n-cpu-moe", "25", "-ot", r"blk\.25\.ffn_(up|down)_exps\.weight=CPU,per_layer_token_embd\.weight=CPU",
-                 "--load-mode", "none", "--lazy-mode", "on", "--cache-ram", "0", "--no-warmup"]
-        say(f"Auto allocator: VRAM {plan['vram_mib']} MiB, weights est. {plan['weights_est_mib']} MiB -> expert cache {plan['expert_cache_mib']} MiB, ctx {ctx}")
-    argv += gguf_extra_args(model, draft, qwen4)
+    argv, ctx, threads, draft = gguf_base_args("bel-server", args, hw, model, draft, qwen4, 8192)
+    argv += ["--host", host, "--port", str(port)]
     if getattr(args, "no_webui", False):
         argv.append("--no-webui")
     if getattr(args, "extra", None):
@@ -1088,7 +1133,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
             model_path = found[int(pick) - 1]
         except (ValueError, IndexError):
             fail(f"invalid selection {pick!r}", 2)
-        draft_path = find_sagittarius()
+        draft_path = find_sagittarius() if is_qwen4_35b(model_path.name) else None
         kind = "gguf"
         what = str(model_path)
     elif choice == "4":
@@ -1119,7 +1164,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
         else:
             cmd_run(ns, config, hw, use_oracle, model_path)
         return
-    qwen4 = kind == "qwen4" or "qwen4" in model_path.name.lower()
+    qwen4 = kind == "qwen4" or is_qwen4_35b(model_path.name)
     if mode == "2":
         ns = argparse.Namespace(context=0, threads=0, host=None, port=0, no_webui=False, extra=[])
         cmd_serve_gguf(ns, hw, model_path, draft_path, qwen4, config)
@@ -1129,15 +1174,42 @@ def cmd_launch(args: argparse.Namespace) -> None:
         cmd_run_gguf(ns, hw, model_path, draft_path, qwen4)
 
 
+def latest_tag() -> str | None:
+    request = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                     headers={"User-Agent": f"betelgeuse/{VERSION}", "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            tag = json.load(response).get("tag_name")
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        warn(f"could not query the latest release: {exc}")
+        return None
+    return tag if isinstance(tag, str) else None
+
+
 def cmd_update(args: argparse.Namespace) -> None:
-    installer = install_root() / "install.sh"
-    if installer.is_file():
-        argv = ["sh", str(installer), "--prebuilt", "--latest"]
-        if args.check:
-            argv.append("--check")
-        raise SystemExit(subprocess.run(argv).returncode)
-    say(f" Betelgeuse {VERSION} is the current local release.")
-    say(f"To update: curl -fsSL {GH}/{REPO}/releases/latest/download/install.sh -o install.sh && sh install.sh")
+    if args.check:
+        tag = latest_tag()
+        if tag is None:
+            fail("update check failed (network or GitHub API unavailable)")
+        say(f"Installed: {TAG}  Latest: {tag}")
+        say("Up to date." if tag == TAG else "Update available: run betelgeuse update")
+        return
+    if os.name == "nt":
+        fail("on Windows, re-run scripts/install.ps1 -Mode Source -Build to update")
+    url = f"{GH}/{REPO}/releases/latest/download/install.sh"
+    with tempfile.TemporaryDirectory() as folder:
+        installer = Path(folder) / "install.sh"
+        request = urllib.request.Request(url, headers={"User-Agent": f"betelgeuse/{VERSION}"})
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                installer.write_bytes(response.read())
+        except (OSError, urllib.error.URLError) as exc:
+            fail(f"could not download {url}: {exc}")
+        raise SystemExit(subprocess.run(["sh", str(installer), "--install-dir", str(install_root())]).returncode)
+
+
+SET_HELP = ("engine override (INK2_*/STRATA_*) for this run only, not saved; "
+            "overrides already in config.json are still read")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1153,7 +1225,7 @@ def build_parser() -> argparse.ArgumentParser:
     pull.add_argument("--no-oracle", action="store_true")
     pull.add_argument("--no-latent", action="store_true", help="skip the MLA latent projection")
     pull.add_argument("--no-dspark", action="store_true", help="skip the low-bit DSpark drafter")
-    pull.add_argument("--repo", help="Hugging Face repository for qwen4-35b-a3b (org/name)")
+    pull.add_argument("--repo", help="Hugging Face GGUF repository (org/name[:QUANT])")
     pull.add_argument("--no-draft", action="store_true", help="skip the Sagittarius-A Qwen4 draft")
     pull.set_defaults(func=cmd_pull)
 
@@ -1180,7 +1252,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--threads", type=int, default=0)
     run.add_argument("--no-oracle", action="store_true")
     run.add_argument("--no-display-prompt", action="store_true")
-    run.add_argument("--set", dest="set_values", action="append", default=[], metavar="KEY=VALUE")
+    run.add_argument("--set", dest="set_values", action="append", default=[], metavar="KEY=VALUE", help=SET_HELP)
     run.set_defaults(func=cmd_run)
 
     serve = sub.add_parser("serve", help="start the OpenAI-compatible API and web UI")
@@ -1192,7 +1264,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--threads", type=int, default=0)
     serve.add_argument("--no-oracle", action="store_true")
     serve.add_argument("--no-webui", action="store_true")
-    serve.add_argument("--set", dest="set_values", action="append", default=[], metavar="KEY=VALUE")
+    serve.add_argument("--set", dest="set_values", action="append", default=[], metavar="KEY=VALUE", help=SET_HELP)
     serve.set_defaults(func=cmd_serve)
 
     models = sub.add_parser("models", help="list supported models and installed status")
@@ -1218,20 +1290,25 @@ def main() -> None:
     config = load_config()
     if getattr(args, "verbose", False):
         config["verbose"] = True
+    overrides = dict(config.get("overrides") or {})
     for assignment in getattr(args, "set_values", []):
         if "=" not in assignment:
             fail(f"expected KEY=VALUE, got {assignment}")
         key, value = assignment.split("=", 1)
-        (config.setdefault("overrides", {}))[key] = value
-    if getattr(args, "set_values", []):
-        save_config(config)
+        if not key.startswith(("INK2_", "STRATA_")):
+            warn(f"--set {key} ignored: only INK2_* and STRATA_* keys are applied")
+        overrides[key] = value
+    # applied to this run only; never written back to config.json
+    config["overrides"] = overrides
     if args.command in ("pull", "models", "list", "info", "doctor", "update", "launch"):
         args.func(args)
         return
     hw = hardware()
     kind, model_path, draft_path = resolve_target(getattr(args, "what", ""), config, getattr(args, "path", None))
     if kind != "inkling":
-        qwen4 = kind == "qwen4" or "qwen4" in model_path.name.lower()
+        if getattr(args, "set_values", []):
+            warn("--set only applies to Inkling runs; ignored for GGUF models")
+        qwen4 = kind == "qwen4" or is_qwen4_35b(model_path.name)
         if args.command == "serve":
             cmd_serve_gguf(args, hw, model_path, draft_path, qwen4, config)
         else:

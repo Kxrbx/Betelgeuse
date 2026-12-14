@@ -475,11 +475,15 @@ void bounded_write_workspace() {
         s.read(0, row, actual.data());
         check(std::memcmp(actual.data(), rows.data() + size_t(row)*row_bytes, row_bytes) == 0);
     }
-    const uint32_t too_many[] = {0, 1, 2, 3, 4};
-    bool rejected = false;
-    try { s.write_rows(0, too_many, rows.data(), std::size(too_many)); }
-    catch (const std::invalid_argument &) { rejected = true; }
-    check(rejected);
+    // batches above write_rows are split into workspace-sized chunks
+    const uint32_t many[] = {4, 5, 6, 7, 8};
+    std::vector<unsigned char> more(std::size(many)*row_bytes);
+    for (size_t i = 0; i < more.size(); ++i) more[i] = (i*29 + 3)%251;
+    s.write_rows(0, many, more.data(), std::size(many));
+    for (size_t i = 0; i < std::size(many); ++i) {
+        s.read(0, many[i], actual.data());
+        check(std::memcmp(actual.data(), more.data() + i*row_bytes, row_bytes) == 0);
+    }
     printf("write workspace exact bytes=%zu rows=%u\n", expected, write_rows);
 }
 

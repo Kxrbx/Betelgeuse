@@ -463,6 +463,40 @@ struct store::impl {
         bool leased = false;
     };
 
+    // recency order mirroring last_use (head = least recent, emptied slots first) so eviction needs no scan
+    struct lru_order {
+        std::vector<size_t> prev, next;
+        size_t head = absent, tail = absent;
+        void init(size_t n) {
+            prev.resize(n);
+            next.resize(n);
+            for (size_t i = 0; i < n; ++i) {
+                prev[i] = i ? i - 1 : absent;
+                next[i] = i + 1 < n ? i + 1 : absent;
+            }
+            head = n ? 0 : absent;
+            tail = n ? n - 1 : absent;
+        }
+        void unlink(size_t s) {
+            (prev[s] != absent ? next[prev[s]] : head) = next[s];
+            (next[s] != absent ? prev[next[s]] : tail) = prev[s];
+        }
+        void touch(size_t s) {
+            unlink(s);
+            prev[s] = tail;
+            next[s] = absent;
+            (tail != absent ? next[tail] : head) = s;
+            tail = s;
+        }
+        void drop(size_t s) {
+            unlink(s);
+            prev[s] = absent;
+            next[s] = head;
+            (head != absent ? prev[head] : tail) = s;
+            head = s;
+        }
+    };
+
     struct history_slot {
         size_t block_id = absent;
         uint64_t last_use = 0;
@@ -508,6 +542,7 @@ struct store::impl {
     int device;
     std::vector<block> directory;
     std::vector<slot> slots;
+    lru_order slot_lru, history_lru;
     std::vector<uint8_t> cell_state;
     std::vector<uint64_t> cell_hash;
     std::vector<unsigned char> history;
@@ -615,11 +650,13 @@ struct store::impl {
         sync.allocate();
         directory.resize(blocks);
         slots.resize(c.hot_blocks);
+        slot_lru.init(c.hot_blocks);
         cell_state.resize(mul(c.cells, c.layers), 0);
         cell_hash.resize(mul(c.cells, c.layers), 0);
         if (use_nvme) {
             const size_t count = metrics.ram_history_bytes/disk_stride;
             history_slots.resize(count);
+            history_lru.init(count);
             history_ram.allocate(metrics.ram_history_bytes);
             io_staging.allocate(disk_stride);
 #ifdef _WIN32
@@ -835,6 +872,7 @@ struct store::impl {
             auto & entry = history_slots[block.history_slot];
             if (entry.block_id == b) {
                 entry.last_use = ++epoch;
+                history_lru.touch(block.history_slot);
                 ++metrics.ram_history_hits;
                 return block.history_slot;
             }
@@ -851,16 +889,13 @@ struct store::impl {
             block.disk_valid = false;
             metrics.nvme_resident_bytes -= disk_stride;
         }
-        size_t victim = absent;
-        for (size_t s = 0; s < history_slots.size(); ++s) {
-            if (history_slots[s].block_id == absent) { victim = s; break; }
-            if (victim == absent || history_slots[s].last_use < history_slots[victim].last_use) victim = s;
-        }
+        const size_t victim = history_lru.head;
         if (victim == absent) throw std::logic_error("QSA RAM history has no evictable block");
         evict_history_slot(victim);
         auto & entry = history_slots[victim];
         entry.block_id = b;
         entry.last_use = ++epoch;
+        history_lru.touch(victim);
         block.history_slot = victim;
         if (from_disk) {
             std::memcpy(history_ptr(victim), io_staging.p, disk_stride);
@@ -875,6 +910,7 @@ struct store::impl {
             auto & block = directory[b];
             if (block.history_slot != absent && history_slots[block.history_slot].block_id == b) {
                 history_slots[block.history_slot].last_use = ++epoch;
+                history_lru.touch(block.history_slot);
                 ++metrics.ram_history_hits;
                 std::memcpy(dst, history_ptr(block.history_slot) + offset, bytes);
             } else if (block.disk_valid) {
@@ -981,12 +1017,8 @@ struct store::impl {
     }
 
     size_t admit(size_t b) {
-        size_t victim = absent;
-        for (size_t s = 0; s < slots.size(); ++s) {
-            if (slots[s].leased) continue;
-            if (slots[s].block_id == absent) { victim = s; break; }
-            if (victim == absent || slots[s].last_use < slots[victim].last_use) victim = s;
-        }
+        size_t victim = slot_lru.head;
+        while (victim != absent && slots[victim].leased) victim = slot_lru.next[victim];
         if (victim == absent) return absent;
         const bool dirty_victim = slots[victim].dirty_rows != 0;
         flush_slot(victim);
@@ -1000,6 +1032,7 @@ struct store::impl {
         auto & block = directory[b];
         block.slot = victim;
         entry = {b, block.generation, ++epoch, 0, true};
+        slot_lru.touch(victim);
         return victim;
     }
 
@@ -1126,6 +1159,7 @@ bool store::ensure_layer_buffers() {
         } catch (...) {
             p.resident_bufs.clear();
             p.resident_active = false;
+            cudaGetLastError();
             goto fallback;
         }
         p.resident_upto.assign(p.cfg.layers, 0);
@@ -1143,10 +1177,22 @@ fallback:
     } catch (...) {
         if (p.layer_bufs[0].p) { cudaFree(p.layer_bufs[0].p); p.layer_bufs[0].p = nullptr; }
         if (p.layer_bufs[1].p) { cudaFree(p.layer_bufs[1].p); p.layer_bufs[1].p = nullptr; }
+        cudaGetLastError(); // clear the OOM so later launch checks do not report it
         return false;
     }
     p.layer_bufs_ready = true;
     return true;
+}
+
+void store::release_layer_buffers() {
+    auto & p = *pool;
+    if (!p.layer_bufs_ready) return;
+    cu(cudaSetDevice(p.device));
+    for (auto & b : p.layer_bufs) {
+        cu(cudaFree(b.p)); // synchronizes the device, so no queued layer op still reads it
+        b.p = nullptr;
+    }
+    p.layer_bufs_ready = false;
 }
 
 void store::flush_resident() {
@@ -1228,6 +1274,8 @@ uint32_t store::load_layer(uint32_t layer, uint32_t first_cell, cudaStream_t con
                 }
                 cu(cudaMemcpyAsync(dev + size_t(base)*p.cfg.row_bytes, p.stage.p,
                         size_t(rows)*p.cfg.row_bytes, cudaMemcpyHostToDevice, p.sync.stream));
+                // single pinned stage: drain before the next chunk (or caller) refills it
+                cu(cudaStreamSynchronize(p.sync.stream));
                 p.metrics.h2d_bytes += size_t(rows)*p.cfg.row_bytes;
                 p.metrics.h2d_gather_row_bytes += size_t(rows)*p.cfg.row_bytes;
             }
@@ -1236,7 +1284,8 @@ uint32_t store::load_layer(uint32_t layer, uint32_t first_cell, cudaStream_t con
         cu(cudaEventRecord(p.sync.ready, p.sync.stream));
         return layer;
     }
-    if (!p.layer_bufs_ready) throw std::logic_error("QSA layer buffers not allocated");
+    // buffers are released at prefill-phase exit; a reused graph re-allocates here
+    if (!p.layer_bufs_ready && (p.cfg.gpu_resident || !ensure_layer_buffers())) throw std::runtime_error("QSA layer buffers not allocated");
     p.prepare();
     const uint32_t slot = p.layer_counter++ % 2;
     p.layer_slot = slot;
@@ -1256,6 +1305,8 @@ uint32_t store::load_layer(uint32_t layer, uint32_t first_cell, cudaStream_t con
             }
             cu(cudaMemcpyAsync(dev + size_t(base)*p.cfg.row_bytes, p.stage.p,
                     size_t(rows)*p.cfg.row_bytes, cudaMemcpyHostToDevice, p.sync.stream));
+            // single pinned stage: drain before the next chunk (or caller) refills it
+            cu(cudaStreamSynchronize(p.sync.stream));
             p.metrics.h2d_bytes += size_t(rows)*p.cfg.row_bytes;
             p.metrics.h2d_gather_row_bytes += size_t(rows)*p.cfg.row_bytes;
         }
@@ -1286,7 +1337,8 @@ void store::append_layer_rows(const void * kk, const void * vv, const int64_t * 
 void store::dequant_layer_tiles(const int32_t * ids, size_t stride, size_t width,
         uint32_t cap, uint32_t sel_len, void * dst_f16, int32_t * kv_rows,
         uint16_t * mask, cudaStream_t stream) {
-    layer_tiles_impl(ids, stride, width, cap, sel_len, dst_f16, kv_rows, mask, stream, 7);
+    // kv_rows/mask are inputs here: remap_/mask_layer_tiles already wrote them from the same ids
+    layer_tiles_impl(ids, stride, width, cap, sel_len, dst_f16, kv_rows, mask, stream, 1);
 }
 
 void store::remap_layer_tiles(const int32_t * ids, size_t stride, size_t width,
@@ -1413,12 +1465,15 @@ void store::seed(uint32_t layer, const void * rows, size_t bytes) {
     if (p.resident_active) { p.resident_upto[layer] = 0; p.host_upto[layer] = 0; }
     for (size_t b = first; b < first + p.blocks_per_layer; ++b) {
         const size_t s = p.hit(b);
-        if (s != impl::absent) p.slots[s] = {};
+        if (s != impl::absent) { p.slots[s] = {}; p.slot_lru.drop(s); }
         p.directory[b].slot = impl::absent;
         ++p.directory[b].generation;
         if (p.cfg.nvme_path && *p.cfg.nvme_path) {
             auto & block = p.directory[b];
-            if (block.history_slot != impl::absent) p.history_slots[block.history_slot] = {};
+            if (block.history_slot != impl::absent) {
+                p.history_slots[block.history_slot] = {};
+                p.history_lru.drop(block.history_slot);
+            }
             if (block.disk_valid) {
                 p.punch_disk_block(b);
                 p.metrics.nvme_resident_bytes -= p.disk_stride;
@@ -1464,6 +1519,7 @@ void store::seq_rm(uint32_t layer, uint32_t p0, uint32_t p1) {
         if (s != impl::absent) {
             p.flush_slot(s); // exact bytes back to history before invalidation
             p.slots[s] = {};
+            p.slot_lru.drop(s);
             ++p.metrics.evictions;
             ++p.metrics.ownership_invalidations;
         }
@@ -1512,6 +1568,7 @@ void store::seq_cp(uint32_t layer, uint32_t p0, uint32_t p1, uint32_t dst0) {
         if (s != impl::absent) {
             p.flush_slot(s);
             p.slots[s] = {};
+            p.slot_lru.drop(s);
             ++p.metrics.evictions;
             ++p.metrics.ownership_invalidations;
         }
@@ -1577,6 +1634,7 @@ void store::write(uint32_t layer, uint32_t cell, const void * row) {
         p.slots[s].generation = ++p.directory[b].generation;
         p.slots[s].dirty_rows |= 1ull << (cell % p.cfg.block_rows);
         p.slots[s].last_use = ++p.epoch;
+        p.slot_lru.touch(s);
         if (cell_state == 2) ++p.metrics.cell_reuses;
         cell_state = 1;
         p.cell_hash[cid] = hash;
@@ -1592,10 +1650,17 @@ void store::write(uint32_t layer, uint32_t cell, const void * row) {
 void store::write_rows(uint32_t layer, const uint32_t * cells, const void * rows, size_t count) {
     auto & p = *pool;
     p.sel_cache_valid = false;
-    if (layer >= p.cfg.layers || (count && (!cells || !rows)) || count > p.max_write_rows) {
+    if (layer >= p.cfg.layers || (count && (!cells || !rows))) {
         throw std::invalid_argument("invalid QSA host write batch");
     }
     if (!count) return;
+    if (count > p.max_write_rows) {
+        for (size_t i = 0; i < count; i += p.max_write_rows) {
+            write_rows(layer, cells + i, static_cast<const unsigned char *>(rows) + i*p.cfg.row_bytes,
+                    std::min<size_t>(p.max_write_rows, count - i));
+        }
+        return;
+    }
     p.prepare();
     const auto start = std::chrono::steady_clock::now();
     try {
@@ -1673,6 +1738,7 @@ void store::write_rows(uint32_t layer, const uint32_t * cells, const void * rows
                 slot.dirty_rows |= 1ull << (cell % p.cfg.block_rows);
             }
             slot.last_use = ++p.epoch;
+            p.slot_lru.touch(s);
             slot.leased = false;
             i = end;
         }
@@ -1740,6 +1806,7 @@ store::tile store::gather(uint32_t layer, const std::vector<uint32_t> & sorted_c
             if (s != impl::absent) {
                 ++p.metrics.block_hits;
                 p.slots[s].last_use = ++p.epoch;
+                p.slot_lru.touch(s);
             } else {
                 ++p.metrics.block_misses;
                 if (end - i >= p.cfg.admit_rows && p.cfg.admit_rows) {

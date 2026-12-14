@@ -181,6 +181,9 @@ public:
     // remove multiple tasks from waiting list
     void remove_waiting_task_ids(const std::unordered_set<int> & id_tasks);
 
+    // false once the reader of id_task is gone (client disconnected or request finished)
+    bool is_waiting(int id_task);
+
     // This function blocks the thread until there is a response for one of the id_tasks
     // after terminate(), return the pending results first, then an ERROR_TYPE_UNAVAILABLE error
     server_task_result_ptr recv(const std::unordered_set<int> & id_tasks);

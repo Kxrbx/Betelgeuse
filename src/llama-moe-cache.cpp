@@ -1393,8 +1393,15 @@ struct llama_moe_cache::impl {
         }
         const binding & b = it->second;
         const group & g = groups[layers[b.il].ig];
-        if (backend != devices[g.id].backend) {
+        const device & d = devices[g.id];
+        if (backend != d.backend) {
             return 0;
+        }
+        // the oracle worker mutates the slot maps and its uploads may still be writing the banks
+        wait_pf_worker();
+        if (oracle_enabled && d.copy_record != nullptr && d.wait_copy != nullptr) {
+            d.copy_record(backend);
+            d.wait_copy(backend);
         }
 
         // large batches only read the cache, so the experts used in generation stay in it
@@ -1570,6 +1577,11 @@ struct llama_moe_cache::impl {
         if (!overlap && oracle_enabled) {
             for (auto & ly : layers) {
                 ly.pf_inflight.clear();
+            }
+            // hits and main-stream fills below may touch slots a prefetch is still writing on the copy stream
+            if (d.copy_record != nullptr && d.wait_copy != nullptr) {
+                d.copy_record(backend);
+                d.wait_copy(backend);
             }
         }
         if (has_cpu) {

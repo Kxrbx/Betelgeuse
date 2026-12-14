@@ -446,6 +446,12 @@ struct inkling2_server_worker {
                 const long token = std::strtol(line.c_str() + 2, &end, 10);
                 if (end == line.c_str() + 2 || token < 0 || token > INT32_MAX) {
                     error_message = "direct checkpoint engine returned an invalid token";
+                    // stop the engine and consume the rest of its reply, else the next request reads it
+                    if (!stop_sent) {
+                        engine.write_line("STOP");
+                    }
+                    while (engine.read_line(line) && line.rfind("DONE ", 0) != 0 && line.rfind("ERR ", 0) != 0) {
+                    }
                     return false;
                 }
                 if (!stop_sent && on_token && !on_token((llama_token) token)) {
@@ -4830,6 +4836,9 @@ private:
                     if (token < 0 || token >= llama_vocab_n_tokens(vocab)) {
                         invalid_token = true;
                         return false;
+                    }
+                    if (!queue_results.is_waiting(slot.task->id)) {
+                        return false;   // client gone: STOP the engine (the main loop cannot see the cancel task until we return)
                     }
                     completion_token_output output;
                     output.tok = token;

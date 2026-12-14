@@ -17,6 +17,10 @@
 #include "llama-sampler.h"
 #include "llama.h"
 
+#ifdef GGML_USE_CUDA
+#include "qsa-host-store.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cinttypes>
@@ -5342,8 +5346,16 @@ void llama_context::exit_prefill_phase() {
     sched.reset();
     sched_params_cur = {};
 
+#ifdef GGML_USE_CUDA
+    // give the layer-stream buffers back before the expert cache is sized; graph build re-allocates them if room remains
+    if (auto * hybrid = dynamic_cast<llama_memory_hybrid *>(memory.get()); hybrid && hybrid->get_host_store()) {
+        hybrid->get_host_store()->release_layer_buffers();
+    }
+#endif
+
+    size_t restore_cache_size = 0;
     if (cparams.moe_cache_size > 0) {
-        size_t restore_cache_size = cparams.moe_cache_size;
+        restore_cache_size = cparams.moe_cache_size;
         for (size_t i = 0; i < backend_ptrs.size(); ++i) {
             ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
             if (backend_ptrs[i] == prefill_gpu_backend ||
@@ -5353,6 +5365,8 @@ void llama_context::exit_prefill_phase() {
                 const size_t min_headroom = 264ULL * 1024 * 1024;
                 if (free_vram <= min_headroom) {
                     restore_cache_size = 0;
+                    LLAMA_LOG_WARN("%s: dropping restored moe_cache %.2f MiB (free VRAM %.2f MiB)\n",
+                        __func__, cparams.moe_cache_size / 1024.0 / 1024.0, free_vram / 1024.0 / 1024.0);
                 } else if (restore_cache_size + min_headroom > free_vram) {
                     restore_cache_size = free_vram - min_headroom;
                     LLAMA_LOG_WARN("%s: clamping restored moe_cache %.2f -> %.2f MiB (free VRAM %.2f MiB)\n",
@@ -5362,18 +5376,34 @@ void llama_context::exit_prefill_phase() {
                 break;
             }
         }
+    }
+    // the fixed headroom is a guess: if the compute buffers do not fit, shrink the cache instead of failing
+    for (;;) {
+        moe_cache.reset();
         if (restore_cache_size > 0) {
             moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, restore_cache_size, cparams.moe_cache_cpu_share);
             if (prefill_has_snapshot) {
                 moe_cache->restore_snapshot(prefill_cache_snapshot);
             }
         }
+        sched_need_reserve = true;
+        try {
+            sched_reserve();
+            break;
+        } catch (const std::exception & e) {
+            if (restore_cache_size == 0) {
+                throw;
+            }
+            const size_t step = 256ULL * 1024 * 1024;
+            const size_t next = restore_cache_size > step ? restore_cache_size - step : 0;
+            LLAMA_LOG_WARN("%s: compute reserve failed with moe_cache %.2f MiB (%s), %s\n", __func__,
+                restore_cache_size / 1024.0 / 1024.0, e.what(),
+                next ? format("shrinking to %.2f MiB", next / 1024.0 / 1024.0).c_str() : "dropping the cache");
+            restore_cache_size = next;
+        }
     }
     prefill_has_snapshot   = false;
     prefill_cache_snapshot = {};
-
-    sched_need_reserve = true;
-    sched_reserve();
 
     prefill_phase_active = false;
 

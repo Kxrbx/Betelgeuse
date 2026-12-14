@@ -16,10 +16,12 @@ betelgeuse run inkling-2-mini
 
 The installer detects OS, architecture, NVIDIA GPU, compute capability, driver, VRAM, system RAM and
 CPU flags. It installs into `${XDG_DATA_HOME:-~/.local/share}/betelgeuse` and creates a launcher in
-`~/.local/bin`. Root privileges are not used. Use `--check` to inspect a machine without installing,
-`--prebuilt` to require a binary, `--source` to build from source, and `--with-model` to download
-the checkpoint immediately. On Windows use `docs/install.ps1` from the archive with `-Mode Source
--Build`; no Windows or macOS binary is published.
+`~/.local/bin`. Root privileges are not used. Options: `--version VERSION` to pin a release,
+`--backend NAME` or `--cpu-only` to choose the build, `--install-dir DIR`, and `--uninstall`. Models
+are downloaded afterwards with `betelgeuse pull`. To update, run `betelgeuse update` (re-runs the
+latest release installer) or `betelgeuse update --check` (compares with the latest GitHub release).
+On Windows use `scripts/install.ps1` with `-Mode Source -Build` (optionally `-Version vX.Y.Z`; the
+default is the latest release); no Windows or macOS binary is published.
 
 ### Manual archive install
 

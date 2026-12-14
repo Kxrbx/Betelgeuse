@@ -38,7 +38,12 @@ cmake --build build-sm89 --target bel-server bel-cli llama-ink2 -j
 
 Then point the launcher at it with `BETELGEUSE_BIN=$PWD/build-sm89/bin`.
 
-On 16 GiB cards the launcher gives the Qwen4 expert cache the free VRAM (about 6656 MiB on a
-16 GB card with UD-IQ4_XS, against 4096 MiB max on 12 GB cards). These sizes are not yet
-measured on SM89; if a run hits OOM, pass a smaller `--moe-cache-mib` after the model args.
+On 16 GiB cards the launcher sizes the Qwen4 expert cache from the free VRAM (`memory.total -
+memory.used` from nvidia-smi, on the `CUDA_VISIBLE_DEVICES` GPU or the largest one): about 6144 MiB
+on an idle 16 GB card with UD-IQ4_XS, against 4096 MiB max on 12 GB cards. Qwen4 defaults on 16 GiB+
+are `-c 32768` with `-ctk q8_0 -ctv q8_0` (512 MiB per 32K is reserved for that KV) and
+`--prefill-ubatch 4096`; 12 GB cards keep `-c 4096` and q4_0 KV. Inkling on 16 GiB+ uses the
+server default KV (i8r) below 128K context and k8v4 above. `--context` and extra flags after the
+model args still win. These sizes are not yet measured on SM89; if a run hits OOM, pass a smaller
+`--moe-cache-mib` after the model args.
 With 32 GB RAM there is headroom for host-backed KV (~3 GiB at 512K, ~6 GiB at 1M) on top of the pinned host experts.

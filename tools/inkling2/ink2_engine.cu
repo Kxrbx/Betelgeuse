@@ -3159,11 +3159,15 @@ Engine E;
 DMat dmat(const std::string& name) {
     const StTensor& t = E.ck->t(name);
     DMat m;
+    if (t.shape.empty()) { std::fprintf(stderr, "%s: matrix without a shape\n", name.c_str()); std::exit(1); }
     m.n = (int) t.shape[0];
     m.k = 1;
     for (size_t i = 1; i < t.shape.size(); ++i) m.k *= (int) t.shape[i];
     auto b = E.ck->bytes(name);
     if (t.dtype == "BF16") {
+        if (m.n <= 0 || m.k <= 0 || b.size() != (size_t) m.n * m.k * 2) {
+            std::fprintf(stderr, "%s: bad BF16 size\n", name.c_str()); std::exit(1);
+        }
         m.d = (const uint16_t*) upload(b.data(), b.size());
     } else if (t.dtype == "F8_E4M3") {
         if (b.size() != (size_t) m.n * m.k) { std::fprintf(stderr, "%s: bad FP8 size\n", name.c_str()); std::exit(1); }
@@ -3304,6 +3308,7 @@ void load() {
     E.final_query = fvec(p + "attn_res.output_query");
     {
         auto b = ck.bytes(p + "embed.weight");
+        if (b.size() != (size_t) VOCAB_ROWS * H * 2) { std::fprintf(stderr, "%sembed.weight: bad size\n", p.c_str()); std::exit(1); }
         E.embed.resize(b.size() / 2);
         std::memcpy(E.embed.data(), b.data(), b.size());
     }
@@ -8609,7 +8614,7 @@ int ink2_engine_main(int argc, char** argv) {
         int major = 0, minor = 0, sm_count = 0;   // default Q8 wide before Ampere only; tune GEMV min blocks / RPW per SM count
         CK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0));
         CK(cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, 0));
-        const bool sm86 = major == 8 && minor == 6;
+        const bool sm86 = major == 8 && minor >= 6;   // sm_86 and sm_89 (Ada)
         const char* native_gemm = std::getenv("INK2_NATIVE_GEMM");
         if (sm86 && !native_gemm) {
             g_native_gemm_fast = true;
@@ -9355,7 +9360,15 @@ int ink2_engine_main(int argc, char** argv) {
             { std::lock_guard<std::mutex> lk(mu); eof = true; }
             cv.notify_one();
         });
-        reader.detach();
+        // the reader uses the locals above: embedded, join it before they go (input closed so it returns);
+        // standalone it may sit in a blocking stdin read, so it is detached as before
+        struct ReaderEnd {
+            std::thread& t;
+            ~ReaderEnd() {
+                if (ink2::embedded_active()) { ink2::embedded_close_input(); t.join(); }
+                else t.detach();
+            }
+        } reader_end{reader};
         ink2_emit("INFO images=%d", vis_available() ? 1 : 0);   // GEN takes image=<path> keys
         size_t kv_allocated_bytes = 0;
         for (const Slot & slot : E.S) {
@@ -9640,7 +9653,7 @@ int ink2_engine_main(int argc, char** argv) {
                     const int offered = std::min(g_spec_draft_n_max, remaining);
                     const int T = std::min(offered + 1, remaining);
                     const int need = pos + T;
-                    bool batch = T >= 2 && pos + DBLK <= E.ctx && verify_available(need);
+                    bool batch = T >= 2 && pos + DBLK <= E.ctx && verify_available(need) && kv_room(need);   // (kv_fit exits when it cannot grow)
                     if (batch) {
                         kv_fit(need);
                         batch = verify_available(need);
@@ -10038,6 +10051,11 @@ int ink2_engine_main(int argc, char** argv) {
                 std::fputc('\n', stderr);
             }
             g_vis.pending = false;
+            if (g_vis.emb_cap * H * 4 > ((size_t) 256 << 20)) {   // a big picture buffer back to the host; small ones stay (no churn)
+                CK(cudaFreeHost(g_vis.emb));
+                g_vis.emb = nullptr;
+                g_vis.emb_cap = 0;
+            }
             if (cache_prompt) {
                 hist = pr;
                 hist.insert(hist.end(), gen.begin(), gen.begin() + n_fed);
