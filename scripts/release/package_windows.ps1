@@ -26,6 +26,7 @@ try {
     }
     Get-ChildItem $BuildBin -Filter "*.dll" -File | Copy-Item -Destination $StageBin
     Copy-Item (Join-Path $Root "tools/ux/betelgeuse.py") $StageBin
+    Copy-Item (Join-Path $Root "scripts/release/windows/*") $Stage
 
     $Redist = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -ErrorAction SilentlyContinue
     if ($Redist) {
