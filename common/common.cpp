@@ -1859,7 +1859,7 @@ void common_params_resolve_bel_env(common_params & params) {
             LOG_WRN("%s is deprecated, use %s (value '%s' from environment)\n", env_name, cli_name, value.c_str());
         }
     };
-    auto parse_int_env = [&](const char * env_name, const char * cli_name) -> int {
+    auto parse_int_env = [&](const char * env_name, const char * /*cli_name*/) -> int {
         const std::string v = env_str(env_name);
         return std::stoi(v);
     };

@@ -86,6 +86,10 @@ llama_memory_hybrid::llama_memory_hybrid(
             [&](int32_t il) { return hparams.is_recr(il); }
             : filter_recr
     )) {
+    GGML_UNUSED(host_write_rows);
+    GGML_UNUSED(host_kv_format);
+    GGML_UNUSED(kv_hot_mib);
+    GGML_UNUSED(kv_gpu_resident);
     if (!host_attn) return;
 
 #ifdef GGML_USE_CUDA

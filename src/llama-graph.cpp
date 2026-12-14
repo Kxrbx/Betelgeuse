@@ -2610,7 +2610,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // this model family ships separate gate/up tensors (no fused gate_up
         // in the GGUF); a non-null gate_up_exps here is an empty placeholder.
         // detect it by shape: fused would carry ne[1] == 2*n_ff.
-        (gate_up_exps == nullptr || gate_up_exps->ne[1] != 2 * ((ggml_tensor *) moe_up[il])->ne[1])) {
+        (gate_up_exps == nullptr || gate_up_exps->ne[1] != 2 * (const_cast<ggml_tensor *>(moe_up[il]))->ne[1])) {
         // argsort output is contiguous for the decode row but may be strided
         // for wider batches; reshape_1d asserts contiguity, so fall back
         // rather than abort graph build.
@@ -2635,9 +2635,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
     if (moe_use_pool) {
         gate_up_exps = nullptr;
-        gate_exps = (ggml_tensor *) moe_gate[il];
-        up_exps   = (ggml_tensor *) moe_up[il];
-        down_exps = (ggml_tensor *) moe_down[il];
+        gate_exps = const_cast<ggml_tensor *>(moe_gate[il]);
+        up_exps   = const_cast<ggml_tensor *>(moe_up[il]);
+        down_exps = const_cast<ggml_tensor *>(moe_down[il]);
         static int doorbell = -1;
         if (doorbell < 0) {
             const char * e = getenv("MOE_DOORBELL");
@@ -2648,16 +2648,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         } else if (expert_pp) {
             // The expert-centric op resolves the entire batch.
         } else if (doorbell == 1 && n_tokens >= 1) {
-            const int32_t sentinel = (int32_t) (((ggml_tensor *) moe_up[il])->ne[2] - 1);
+            const int32_t sentinel = (int32_t) ((const_cast<ggml_tensor *>(moe_up[il]))->ne[2] - 1);
             ggml_tensor * sel_c = ggml_cont(ctx0, selected_experts);
             slot_ids = ggml_moe_slot_resolve(ctx0, sel_c,
-                (ggml_tensor *) moe_table[il], sel_c, lookahead_in, (int32_t) il, sentinel);
+                const_cast<ggml_tensor *>(moe_table[il]), sel_c, lookahead_in, (int32_t) il, sentinel);
             cb(slot_ids, "ffn_moe_slot_ids", il);
         } else {
             // slot_table is [1, n_expert]; gather through a flattened index so
             // this holds for any n_tokens, then restore [n_used, n_tokens].
             ggml_tensor * ids_flat  = ggml_reshape_1d(ctx0, selected_experts, n_expert_used * n_tokens);
-            ggml_tensor * slot_flat = ggml_get_rows(ctx0, (ggml_tensor *) moe_table[il], ids_flat);
+            ggml_tensor * slot_flat = ggml_get_rows(ctx0, const_cast<ggml_tensor *>(moe_table[il]), ids_flat);
             slot_ids = ggml_reshape_2d(ctx0, slot_flat, n_expert_used, n_tokens);
             cb(slot_ids, "ffn_moe_slot_ids", il);
         }
@@ -2722,7 +2722,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     if (expert_pp) {
         auto * out = ggml_moe_expert_pp(ctx0, ggml_cont(ctx0, cur), ggml_cont(ctx0, selected_experts),
-                ggml_cont(ctx0, weights), gate_exps, up_exps, down_exps, (ggml_tensor *) moe_table[il],
+                ggml_cont(ctx0, weights), gate_exps, up_exps, down_exps, const_cast<ggml_tensor *>(moe_table[il]),
                 il, hparams.swiglu_clamp_exp[il]);
         cb(out, "ffn_moe_out", il);
         return out;
@@ -2764,17 +2764,17 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         float slice_clim = 0.0f;
         if (slicing == 1 && moe_use_pool && n_tokens > 7 && n_tokens <= 64 &&
             !weight_before_ffn && type_op == LLM_FFN_SILU && gate_exps &&
-            (gate_up_exps == nullptr || gate_up_exps->ne[1] != 2 * ((ggml_tensor *) moe_up[il])->ne[1]) &&
+            (gate_up_exps == nullptr || gate_up_exps->ne[1] != 2 * (const_cast<ggml_tensor *>(moe_up[il]))->ne[1]) &&
             !up_exps_b && !gate_exps_b && !down_exps_b) {
             slice_clim = il >= 0 ? hparams.swiglu_clamp_exp[il] : 0.0f;
             do_slice = true;
         }
         if (do_slice) {
-            ggml_tensor * p_gate = (ggml_tensor *) moe_gate[il];
-            ggml_tensor * p_up   = (ggml_tensor *) moe_up[il];
-            ggml_tensor * p_down = (ggml_tensor *) moe_down[il];
+            ggml_tensor * p_gate = const_cast<ggml_tensor *>(moe_gate[il]);
+            ggml_tensor * p_up   = const_cast<ggml_tensor *>(moe_up[il]);
+            ggml_tensor * p_down = const_cast<ggml_tensor *>(moe_down[il]);
             ggml_tensor * sel_c = ggml_cont(ctx0, selected_experts);
-            const int32_t sentinel = (int32_t) (((ggml_tensor *) moe_up[il])->ne[2] - 1);
+            const int32_t sentinel = (int32_t) ((const_cast<ggml_tensor *>(moe_up[il]))->ne[2] - 1);
             ggml_tensor * acc = nullptr;
             const uint32_t n_used_il = hparams.n_expert_used(il);
             for (int64_t t0 = 0; t0 < n_tokens; t0 += 8) {
@@ -2786,7 +2786,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 ggml_tensor * w_s = ggml_cont(ctx0, ggml_view_3d(ctx0, weights, 1, n_expert_used, chunk,
                     weights->nb[1], weights->nb[2], t0 * weights->nb[2]));
                 ggml_tensor * s_ids = ggml_moe_slot_resolve(ctx0, topk_s,
-                    (ggml_tensor *) moe_table[il], sel_c, nullptr, (int32_t) il, sentinel);
+                    const_cast<ggml_tensor *>(moe_table[il]), sel_c, nullptr, (int32_t) il, sentinel);
                 cb(s_ids, "ffn_moe_slot_ids", il);
                 ggml_tensor * u_r = build_lora_mm_id(p_up, cur_s, s_ids);
                 ggml_tensor * g_r = build_lora_mm_id(p_gate, cur_s, s_ids);

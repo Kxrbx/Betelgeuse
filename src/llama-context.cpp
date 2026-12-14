@@ -2656,7 +2656,6 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             slot->last_use  = ++gf_res_cache_tick;
         }
     }
-    ggml_cgraph * gf = res->get_gf();
 
     // set the input data for the input tensors
     {
