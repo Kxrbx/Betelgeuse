@@ -57,18 +57,32 @@ Upstream validates on an RTX 3060 12 GB. This fork adds defaults and fixes for 1
 
 ### Setup (one command)
 
+Linux:
+
 ```sh
 git clone https://github.com/Kxrbx/Betelgeuse && cd Betelgeuse
 scripts/setup-fork.sh        # checks deps, builds for your GPU into ./build, installs `betelgeuse`, pulls Qwen4
 betelgeuse run qwen4-35b-a3b
 ```
 
-Needs the NVIDIA driver, CUDA toolkit (`nvcc`), `cmake`, `python3`, `git` and `liburing-dev`. Options: `--no-model` (build only), `--no-draft` (skip the draft model). The script detects your GPU's SM (89 on a 4080). Manual cmake recipe: [docs/hardware.md](docs/hardware.md#rtx-40-series-sm89-eg-rtx-4080-16-gb).
+Needs the NVIDIA driver, CUDA toolkit (`nvcc`), `cmake`, `python3`, `git` and `liburing-dev`.
+
+Windows (PowerShell):
+
+```powershell
+git clone https://github.com/Kxrbx/Betelgeuse; cd Betelgeuse
+powershell -ExecutionPolicy Bypass -File scripts\setup-fork.ps1
+betelgeuse run qwen4-35b-a3b
+```
+
+Needs the NVIDIA driver, CUDA toolkit (`nvcc`), Visual Studio 2022 or Build Tools with "Desktop development with C++", `cmake`, `python`, `git`. Open a new terminal afterwards so `betelgeuse` is on PATH. Windows builds are not validated upstream (io_uring is stubbed out on Windows), so expect rough edges and report what you see.
+
+Options (both scripts): `--no-model` / `-NoModel` (build only), `--no-draft` / `-NoDraft` (skip the draft model). The scripts detect your GPU's SM (89 on a 4080). Manual cmake recipe: [docs/hardware.md](docs/hardware.md#rtx-40-series-sm89-eg-rtx-4080-16-gb).
 
 ### Find the best settings on your card
 
 ```sh
-scripts/qwen4/sweep-16gb.sh            # all variants
+scripts/qwen4/sweep-16gb.sh            # all variants (Windows: scripts\qwen4\sweep-16gb.ps1)
 scripts/qwen4/sweep-16gb.sh ncmoe23 ncmoe27   # a subset
 ```
 
