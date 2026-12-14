@@ -543,14 +543,14 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                     model.layers[il].hc_ffn_up, nullptr, nullptr, il);
             ggml_tensor * pre_logits = build_lora_mm(model.layers[il].ffn_gate_inp, pre_mix.cur);
             cb(pre_logits, "pre_attn_logits", il);
-            const int32_t sentinel = (int32_t) (((ggml_tensor *) moe_up[il])->ne[2] - 1);
+            const int32_t sentinel = (int32_t) ((const_cast<ggml_tensor *>(moe_up[il]))->ne[2] - 1);
             // Rule A: the kernel masks VRAM-resident experts on device before
             // the top-K selection, so the plan holds only cold misses
             const char * count_env = getenv("MOE_PREKICK_M");
             int count = count_env ? atoi(count_env) : 2;
             if (count < 2 || count > 3) count = 2;
             ggml_tensor * prekick = ggml_moe_slot_prekick(ctx0, pre_logits,
-                    (ggml_tensor *) moe_table[il], il, sentinel, count);
+                    const_cast<ggml_tensor *>(moe_table[il]), il, sentinel, count);
             cb(prekick, "ffn_moe_prekick", il);
             ggml_build_forward_expand(gf, prekick);
         }
@@ -1371,6 +1371,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
     ggml_build_forward_expand(gf, v_cur);
     ggml_build_forward_expand(gf, k_cur);
 
+    GGML_UNUSED(mctx_hyb); // only the CUDA host-store path reads it
     const auto * mctx_cur = inp->mctx;
 
     ggml_tensor * cur;
@@ -1882,12 +1883,12 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
     if (oracle_dbs) {
         ggml_tensor * oracle_logits = build_lora_mm(model.layers[il + 1].ffn_gate_inp, cur);
         cb(oracle_logits, "ffn_moe_oracle_logits", il + 1);
-        const int32_t sentinel_next = (int32_t) (((ggml_tensor *) moe_up[il + 1])->ne[2] - 1);
+        const int32_t sentinel_next = (int32_t) ((const_cast<ggml_tensor *>(moe_up[il + 1]))->ne[2] - 1);
         const char * ocount_env = getenv("MOE_ORACLE_DBS_M");
         int ocount = ocount_env ? atoi(ocount_env) : 2;
         if (ocount < 2 || ocount > 3) ocount = 2;
         ggml_tensor * oracle_prekick = ggml_moe_slot_prekick(ctx0, oracle_logits,
-                (ggml_tensor *) moe_table[il + 1], il + 1, sentinel_next, ocount);
+                const_cast<ggml_tensor *>(moe_table[il + 1]), il + 1, sentinel_next, ocount);
         cb(oracle_prekick, "ffn_moe_oracle_prekick", il + 1);
         ggml_build_forward_expand(gf, oracle_prekick);
     }
@@ -1896,7 +1897,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
         moe_n_layer > il && moe_table && moe_table[il] &&
         moe_gate && moe_gate[il] && moe_up && moe_up[il] && moe_down && moe_down[il] &&
         (model.layers[il].ffn_gate_up_exps == nullptr ||
-         model.layers[il].ffn_gate_up_exps->ne[1] != 2 * ((ggml_tensor *) moe_up[il])->ne[1])) {
+         model.layers[il].ffn_gate_up_exps->ne[1] != 2 * (const_cast<ggml_tensor *>(moe_up[il]))->ne[1])) {
         router_logits = build_lora_mm(model.layers[il].ffn_gate_inp, cur);
         cb(router_logits, "ffn_moe_logits", il);
         ggml_tensor * probs = ggml_soft_max(ctx0, router_logits);
@@ -1919,12 +1920,12 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
             cb(router_weights, "ffn_moe_weights_scaled", il);
         }
         ggml_build_forward_expand(gf, router_weights);
-        const int32_t sentinel = (int32_t) (((ggml_tensor *) moe_up[il])->ne[2] - 1);
+        const int32_t sentinel = (int32_t) ((const_cast<ggml_tensor *>(moe_up[il]))->ne[2] - 1);
         const char * trace_env = getenv("MOE_ORACLE_TRACE");
         const char * conveyor_env = getenv("MOE_CONVEYOR_ORACLE");
         const bool capture = (trace_env && trace_env[0]) || (conveyor_env && conveyor_env[0]);
         ggml_tensor * kick = ggml_moe_slot_resolve_kick(ctx0, ggml_cont(ctx0, selected),
-                (ggml_tensor *) moe_table[il], il, sentinel, capture ? router_weights : nullptr, capture ? cur : nullptr);
+                const_cast<ggml_tensor *>(moe_table[il]), il, sentinel, capture ? router_weights : nullptr, capture ? cur : nullptr);
         cb(kick, "ffn_moe_kick", il);
         ggml_build_forward_expand(gf, kick);
         ffn_shexp = build_shared();
