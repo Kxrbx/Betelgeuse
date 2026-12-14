@@ -678,8 +678,8 @@ def auto_config(hw: dict, model_path: Path, ctx: int = 0, n_cpu_moe: int = 0) ->
     def cache_for(context: int) -> int:
         if not vram:
             return 2800
-        # 16 GiB+ uses q8_0 KV: ~385 MiB per 32K incl. the indexer, reserve 512 MiB per 32K
-        kv_reserve = context * 512 // 32768 if big else 0
+        # 16 GiB+ uses q8_0 KV: ~385 MiB per 32K incl. the indexer, reserve 416 MiB per 32K
+        kv_reserve = context * 416 // 32768 if big else 0
         return max(0, min(cap, ((free - weights_est - 1536 - kv_reserve) // 256) * 256))
 
     # only 10 of 40 layers hold KV: 128K costs ~1.5 GiB of VRAM. Keep 128K while >= 2 GiB of expert cache remains

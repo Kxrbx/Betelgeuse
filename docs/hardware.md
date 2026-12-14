@@ -43,7 +43,7 @@ memory.used` from nvidia-smi, on the `CUDA_VISIBLE_DEVICES` GPU or the largest o
 on an idle 16 GB card with UD-IQ4_XS at 128K, against 4096 MiB max
 on 12 GB cards. Qwen4 defaults on 16 GiB+ are `-c 131072` (65536 when less than 2 GiB of expert cache
 would remain, for example with a busy desktop) with `-ctk q8_0 -ctv q8_0` (only 10 of 40 layers hold KV;
-512 MiB per 32K is reserved) and `--prefill-ubatch 4096`; 12 GB cards keep `-c 4096` and q4_0 KV.
+416 MiB per 32K is reserved) and `--prefill-ubatch 4096`; 12 GB cards keep `-c 4096` and q4_0 KV.
 Set the same window in your client: with `--context N` the server refuses any request of N tokens or
 more with `exceed_context_size_error`, and the generation stops when N is full (context shift is off by
 default and is not validated with the QSA indexer). `--n-cpu-moe N` (default 25) moves expert layers between the CPU and the GPU; the expert
@@ -53,5 +53,5 @@ model args still win. These sizes are not yet measured on SM89; if a run hits OO
 `--moe-cache-mib` after the model args.
 To find the best split on your card, run `scripts/qwen4/sweep-16gb.sh` (needs `betelgeuse` on PATH and the
 model pulled). It prints decode tok/s, 16K prefill tok/s and VRAM for `--n-cpu-moe` 23/25/27, 128K
-context, `--moe-cache-cpu-share 0.5`, draft n-max 4 and no draft. Pass variant names to run a subset.
+context, draft n-max 4/6/8, draft p-min 0.3 and no draft. Other variants: `nmax5`, `share05`, `ctxcp8`. Pass variant names to run a subset.
 With 32 GB RAM there is headroom for host-backed KV (~3 GiB at 512K, ~6 GiB at 1M) on top of the pinned host experts.

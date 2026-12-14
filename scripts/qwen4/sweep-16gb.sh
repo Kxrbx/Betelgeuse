@@ -17,9 +17,14 @@ declare -A V=(
   [ctx128k]="--context 131072"
   [share05]="--moe-cache-cpu-share 0.5"
   [nmax4]="--spec-draft-n-max 4"
+  [nmax5]="--spec-draft-n-max 5"
+  [nmax6]="--spec-draft-n-max 6"
+  [nmax8]="--spec-draft-n-max 8"
+  [pmin03]="--spec-draft-p-min 0.3"
+  [ctxcp8]="--ctx-checkpoints 8"
   [nodraft]="--no-draft"
 )
-ORDER=(ncmoe25 ncmoe23 ncmoe27 ctx128k share05 nmax4 nodraft)
+ORDER=(ncmoe25 ncmoe23 ncmoe27 ctx128k nmax4 nmax6 nmax8 pmin03 nodraft)
 [ $# -gt 0 ] && ORDER=("$@")
 
 prompt_json() {
