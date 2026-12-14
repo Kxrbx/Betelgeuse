@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$OutputDir,
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$Commit,
-    [Parameter(Mandatory = $true)][ValidateSet("cuda12", "cuda13")][string]$Backend
+    [Parameter(Mandatory = $true)][ValidateSet("cuda12", "cuda13")][string]$Backend,
+    [string]$GpuArch = "sm_86"
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,6 +25,7 @@ try {
         Copy-Item $Source $StageBin
     }
     Get-ChildItem $BuildBin -Filter "*.dll" -File | Copy-Item -Destination $StageBin
+    Copy-Item (Join-Path $Root "tools/ux/betelgeuse.py") $StageBin
 
     $Redist = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -ErrorAction SilentlyContinue
     if ($Redist) {
@@ -114,7 +116,7 @@ try {
         os = "windows"
         architecture = "x86_64"
         backend = $Backend
-        supported_gpu_architectures = @("sm_86")
+        supported_gpu_architectures = @($GpuArch)
         model_formats = @("GGUF")
         validation = "compile-tested; GitHub-hosted runners have no supported GPU for runtime testing"
     } | ConvertTo-Json -Depth 4

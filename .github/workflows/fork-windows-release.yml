@@ -1,0 +1,70 @@
+name: Fork Windows release (SM89)
+
+# Builds bel-server/bel-cli for RTX 40xx (sm_89) with CUDA 12.4 and publishes one zip to the
+# rolling `fork-windows` release, so Windows users only need the NVIDIA driver (551.61+).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/fork-windows-release.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    env:
+      BETELGEUSE_VERSION: "0.10.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install CUDA 12.4
+        uses: ./.github/actions/windows-setup-cuda
+        with:
+          cuda_version: "12.4"
+          cuda_arch: x64
+
+      - name: Install Ninja
+        shell: pwsh
+        run: choco install ninja --yes --no-progress
+
+      - name: Configure
+        shell: pwsh
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DBETELGEUSE_VERSION="$env:BETELGEUSE_VERSION" -DLLAMA_BUILD_IS_DEV=OFF
+          -DGGML_CUDA=ON -DGGML_CUDA_FA=ON -DGGML_CUDA_GRAPHS=ON
+          -DGGML_CUDA_ARCHITECTURES=89 -DCMAKE_CUDA_ARCHITECTURES=89
+          -DLLAMA_BUILD_INKLING2_ENGINE=OFF -DLLAMA_BUILD_SERVER=ON
+          -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
+          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config Release --parallel 4 --target bel-server bel-cli bel-monitor
+
+      - name: Package
+        shell: pwsh
+        run: >-
+          .\scripts\release\package_windows.ps1 -BuildDir build -OutputDir release
+          -Version $env:BETELGEUSE_VERSION -Commit '${{ github.sha }}' -Backend cuda12 -GpuArch sm_89
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = (Get-ChildItem release\*.zip).FullName
+          gh release view fork-windows 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create fork-windows $zip --title "Windows build (RTX 40xx, sm_89)" --notes "Rolling build of main for Windows (CUDA 12.4, sm_89). Install with scripts\setup-fork.ps1." --target ${{ github.sha }}
+          } else {
+            gh release upload fork-windows $zip --clobber
+          }
