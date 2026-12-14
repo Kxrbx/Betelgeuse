@@ -209,6 +209,15 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(module.choose_context({**hw, "ram_gib": 8}, 0), 8192)
 
 
+    def test_expert_cache_scales_with_vram(self):
+        model = Path("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        self.assertEqual(module.auto_config({"gpu": {"vram_mib": 12288}}, model)["expert_cache_mib"], 2560)
+        self.assertEqual(module.auto_config({"gpu": {"vram_mib": 16376}}, model)["expert_cache_mib"], 6656)
+        self.assertEqual(module.auto_config({"gpu": {"vram_mib": 24564}}, model)["expert_cache_mib"], 10240)
+        gsq = Path("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf")
+        self.assertEqual(module.auto_config({"gpu": {"vram_mib": 15000}}, gsq)["expert_cache_mib"], 4096)
+
+
 class HardwareProbeTest(unittest.TestCase):
     def test_nvidia_smi_is_optional(self):
         with patch.object(module.subprocess, "run", side_effect=FileNotFoundError):
